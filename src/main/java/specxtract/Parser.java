@@ -116,10 +116,7 @@ public class Parser {
 
     // ------------------------------------------------------------------ annotations
 
-    /**
-     * Reads every annotation in front of a declaration: @RestController @RequestMapping(...)
-     * For now only the name is stored; the arguments are skipped.
-     */
+    /** Reads every annotation in front of a declaration: @RestController @RequestMapping(...) */
     private List<Annotation> parseAnnotations() {
         List<Annotation> list = new ArrayList<>();
         while (is(Type.AT) && !(peek(1).type == Type.IDENT && peek(1).text.equals("interface"))) {
@@ -130,10 +127,62 @@ public class Parser {
                 name = consume().text;
             }
             Annotation a = new Annotation(name);
-            if (is(Type.LPAREN)) skipBalanced(Type.LPAREN, Type.RPAREN);   // arguments: next step
+            if (is(Type.LPAREN)) parseAnnotationArgs(a);
             list.add(a);
         }
         return list;
+    }
+
+    /** The part in brackets: ("/x")   (value = "/x", required = false)   ({"/a", "/b"}) */
+    private void parseAnnotationArgs(Annotation a) {
+        expect(Type.LPAREN);
+        while (!is(Type.RPAREN) && !atEnd()) {
+            String key = "value";                                  // a single unnamed argument is "value"
+            if (is(Type.IDENT) && peek(1).type == Type.EQ) {       // key = value
+                key = consume().text;
+                consume();
+            }
+            a.args.put(key, parseAnnotationValue());
+            if (!match(Type.COMMA)) break;
+        }
+        expect(Type.RPAREN);
+    }
+
+    /** One value, or an array of values in { }. */
+    private List<String> parseAnnotationValue() {
+        List<String> values = new ArrayList<>();
+        if (is(Type.LBRACE)) {                                     // array: {"/a", "/b"}
+            consume();
+            while (!is(Type.RBRACE) && !atEnd()) {
+                values.add(parseValueExpr());
+                if (!match(Type.COMMA)) break;
+            }
+            expect(Type.RBRACE);
+        } else {
+            values.add(parseValueExpr());
+        }
+        return values;
+    }
+
+    /**
+     * Reads one value up to the next ',' ')' or '}'.
+     * A plain string gives its content. Anything else (RequestMethod.POST, BASE + "/x")
+     * is kept as raw text for the Analyzer to resolve later.
+     */
+    private String parseValueExpr() {
+        List<Token> parts = new ArrayList<>();
+        int depth = 0;
+        while (!atEnd()) {
+            Token t = cur();
+            if (depth == 0 && (t.type == Type.COMMA || t.type == Type.RPAREN || t.type == Type.RBRACE)) break;
+            if (t.type == Type.LPAREN || t.type == Type.LBRACE) depth++;
+            if (t.type == Type.RPAREN || t.type == Type.RBRACE) depth--;
+            parts.add(consume());
+        }
+        if (parts.size() == 1 && parts.get(0).type == Type.STRING) return parts.get(0).text;
+        StringBuilder sb = new StringBuilder();
+        for (Token t : parts) sb.append(t.type == Type.STRING ? "\"" + t.text + "\"" : t.text);
+        return sb.toString();
     }
 
     // ------------------------------------------------------------------ skipping and checking helpers
