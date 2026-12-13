@@ -6,6 +6,7 @@ import java.util.Set;
 
 import specxtract.Token.Type;
 import specxtract.model.Annotation;
+import specxtract.model.Field;
 import specxtract.model.JavaClass;
 
 /**
@@ -64,7 +65,7 @@ public class Parser {
 
     // ------------------------------------------------------------------ class level
 
-    /** class Name<T> extends A implements B, C   (the body is skipped for now). */
+    /** class Name<T> extends A implements B, C { ... } */
     private void parseTypeDecl(List<Annotation> anns) {
         if (is(Type.AT)) {                          // @interface: an annotation type, not needed
             consume();
@@ -100,7 +101,93 @@ public class Parser {
         }
 
         classes.add(cls);                           // added before the body, so nested classes come after it
-        skipBlock();                                // the class body is parsed in a later step
+        parseClassBody(cls);
+    }
+
+    /** The part between { and }: enum constants first (for enums), then every member. */
+    private void parseClassBody(JavaClass cls) {
+        expect(Type.LBRACE);
+        if (cls.kind.equals("enum")) parseEnumConstants(cls);
+
+        while (!is(Type.RBRACE) && !atEnd()) {
+            parseMember(cls);
+        }
+        expect(Type.RBRACE);
+    }
+
+    /** enum Role { ADMIN("a"), USER("u"); ... } */
+    private void parseEnumConstants(JavaClass cls) {
+        while (is(Type.IDENT) || is(Type.AT)) {
+            parseAnnotations();
+            cls.enumConstants.add(expectIdent());
+            if (is(Type.LPAREN)) skipBalanced(Type.LPAREN, Type.RPAREN);   // constructor arguments
+            if (is(Type.LBRACE)) skipBlock();                              // constant with its own body
+            if (!match(Type.COMMA)) break;
+        }
+        match(Type.SEMI);
+    }
+
+    /** One member of a class body: field, method, constructor, nested class, initializer block. */
+    private void parseMember(JavaClass cls) {
+        if (match(Type.SEMI)) return;
+
+        List<Annotation> anns = parseAnnotations();
+        skipModifiers();
+        anns.addAll(parseAnnotations());                            // after a modifier:  public @ResponseBody Foo f()
+        skipModifiers();
+
+        if (is(Type.LBRACE)) { skipBlock(); return; }               // static { ... } or { ... }
+        if (isTypeKeyword()) { parseTypeDecl(anns); return; }       // nested class, enum, record ...
+        if (is(Type.LT)) parseTypeArgs();                           // generic method:  <T> T foo()
+
+        // constructor:  Name(...) { ... }      compact record constructor:  Name { ... }
+        if (is(Type.IDENT) && cur().text.equals(cls.name)
+                && (peek(1).type == Type.LPAREN || peek(1).type == Type.LBRACE)) {
+            consume();
+            if (is(Type.LPAREN)) skipBalanced(Type.LPAREN, Type.RPAREN);
+            skipThrows();
+            skipBlock();
+            return;
+        }
+
+        String type = parseType();
+        String name = expectIdent();
+
+        if (is(Type.LPAREN)) {
+            // a method: it is parsed in the next step, skipped for now
+            skipBalanced(Type.LPAREN, Type.RPAREN);
+            skipThrows();
+            if (is(Type.LBRACE)) skipBlock();
+            else skipToSemicolon();
+        } else {
+            parseFieldRest(cls, anns, type, name);
+        }
+    }
+
+    /** What follows "type name" in a field: [] dimensions, "= initializer", more names after ',', then ';'. */
+    private void parseFieldRest(JavaClass cls, List<Annotation> anns, String type, String name) {
+        while (true) {
+            String fieldType = type;
+            while (is(Type.LBRACKET)) {
+                consume();
+                expect(Type.RBRACKET);
+                fieldType += "[]";
+            }
+            Field f = new Field(name, fieldType);
+            f.annotations.addAll(anns);
+            cls.fields.add(f);
+
+            if (is(Type.EQ)) {
+                consume();
+                skipInitializer();                  // stops at ';' (commas inside an initializer are ignored)
+            }
+            if (match(Type.COMMA)) {                // private String a, b;
+                name = expectIdent();
+                continue;
+            }
+            break;
+        }
+        expect(Type.SEMI);
     }
 
     // ------------------------------------------------------------------ parameters and types
@@ -230,6 +317,26 @@ public class Parser {
             } else {
                 break;
             }
+        }
+    }
+
+    /** Skips "throws A, B" if present. */
+    private void skipThrows() {
+        if (isIdent("throws")) {
+            consume();
+            do { parseType(); } while (match(Type.COMMA));
+        }
+    }
+
+    /** Skips the value after '=' in a field, up to (not including) the ';'. */
+    private void skipInitializer() {
+        int depth = 0;
+        while (!atEnd()) {
+            Type t = cur().type;
+            if (depth == 0 && (t == Type.SEMI || t == Type.RBRACE)) break;
+            if (t == Type.LPAREN || t == Type.LBRACE || t == Type.LBRACKET) depth++;
+            if (t == Type.RPAREN || t == Type.RBRACE || t == Type.RBRACKET) depth--;
+            consume();
         }
     }
 
