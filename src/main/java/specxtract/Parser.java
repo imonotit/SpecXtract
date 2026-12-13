@@ -80,20 +80,20 @@ public class Parser {
         cls.annotations.addAll(anns);
         cls.kind = consume().text;                  // class | interface | enum | record
         cls.name = expectIdent();
-        if (is(Type.LT)) skipAngleBrackets();       // type parameters: <T extends Foo>
+        if (is(Type.LT)) parseTypeArgs();           // type parameters: <T extends Foo>
         if (cls.kind.equals("record")) skipBalanced(Type.LPAREN, Type.RPAREN);   // record components
 
         if (isIdent("extends")) {
             consume();
             if (cls.kind.equals("interface")) {
-                do { cls.interfaces.add(readName()); } while (match(Type.COMMA));
+                do { cls.interfaces.add(parseType()); } while (match(Type.COMMA));
             } else {
-                cls.superClass = readName();
+                cls.superClass = parseType();
             }
         }
         if (isIdent("implements")) {
             consume();
-            do { cls.interfaces.add(readName()); } while (match(Type.COMMA));
+            do { cls.interfaces.add(parseType()); } while (match(Type.COMMA));
         }
         if (isIdent("permits")) {
             while (!is(Type.LBRACE) && !atEnd()) consume();
@@ -103,14 +103,39 @@ public class Parser {
         skipBlock();                                // the class body is parsed in a later step
     }
 
-    /** A name such as Foo or a.b.Foo (generic arguments are skipped for now). */
-    private String readName() {
+    // ------------------------------------------------------------------ parameters and types
+
+    /** Reads a type as text: String, java.util.List<User>, Map<String,List<X>>, int[] ... */
+    private String parseType() {
         StringBuilder sb = new StringBuilder(expectIdent());
-        while (is(Type.DOT) && peek(1).type == Type.IDENT) {
+        while (is(Type.DOT) && peek(1).type == Type.IDENT) {       // qualified name a.b.C
             consume();
             sb.append('.').append(consume().text);
         }
-        if (is(Type.LT)) skipAngleBrackets();
+        if (is(Type.LT)) sb.append(parseTypeArgs());
+        while (is(Type.LBRACKET) && peek(1).type == Type.RBRACKET) {
+            consume();
+            consume();
+            sb.append("[]");
+        }
+        return sb.toString();
+    }
+
+    /** Reads <...> with any nesting. '>' tokens are separate, so >> needs no special case. */
+    private String parseTypeArgs() {
+        StringBuilder sb = new StringBuilder();
+        int depth = 0;
+        Token prev = null;
+        do {
+            Token t = consume();
+            if (t.type == Type.EOF) throw error("unterminated type arguments");
+            if (t.type == Type.LT) depth++;
+            else if (t.type == Type.GT) depth--;
+            boolean prevWord = prev != null && (prev.type == Type.IDENT || prev.text.equals("?"));
+            if (prevWord && t.type == Type.IDENT) sb.append(' ');  // "? extends Foo"
+            sb.append(t.text);
+            prev = t;
+        } while (depth > 0);
         return sb.toString();
     }
 
@@ -223,17 +248,6 @@ public class Parser {
             if (t.type == open) depth++;
             else if (t.type == close) depth--;
         }
-    }
-
-    /** Skips a <...> group, for example <T extends Foo<Bar>>. */
-    private void skipAngleBrackets() {
-        int depth = 0;
-        do {
-            Token t = consume();
-            if (t.type == Type.EOF) throw error("unterminated <...>");
-            if (t.type == Type.LT) depth++;
-            else if (t.type == Type.GT) depth--;
-        } while (depth > 0);
     }
 
     /** Is the current token the start of a class, interface, enum, record or @interface? */
