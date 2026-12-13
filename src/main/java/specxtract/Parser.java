@@ -42,7 +42,22 @@ public class Parser {
 
     /** Main method: goes through the tokens and returns every class found. */
     public List<JavaClass> parse() {
+        while (!atEnd()) {
+            if (isIdent("package") || isIdent("import")) {
+                skipToSemicolon();                  // package a.b;   import x.Y;
+            } else {
+                consume();                          // everything else: not handled yet
+            }
+        }
         return classes;
+    }
+
+    // ------------------------------------------------------------------ skipping and checking helpers
+
+    /** Skips everything up to and including the next ';'. */
+    private void skipToSemicolon() {
+        while (!is(Type.SEMI) && !atEnd()) consume();
+        match(Type.SEMI);
     }
 
     // ------------------------------------------------------------------ token helpers
