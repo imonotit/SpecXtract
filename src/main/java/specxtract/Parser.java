@@ -42,10 +42,15 @@ public class Parser {
     private final String fileName;                              // only used in messages
     private int pos = 0;                                        // the token we are looking at now
     private final List<JavaClass> classes = new ArrayList<>();  // the result
+    private final List<String> warnings = new ArrayList<>();    // problems found while parsing
 
     public Parser(List<Token> tokens, String fileName) {
         this.tokens = tokens;
         this.fileName = fileName;
+    }
+
+    public List<String> getWarnings() {
+        return warnings;
     }
 
     // ------------------------------------------------------------------ file level
@@ -53,14 +58,21 @@ public class Parser {
     /** Main method: goes through the tokens and returns every class found. */
     public List<JavaClass> parse() {
         while (!atEnd()) {
-            if (isIdent("package") || isIdent("import")) {
-                skipToSemicolon();                  // package a.b;   import x.Y;
-            } else {
-                List<Annotation> anns = parseAnnotations();   // @RestController ...
-                skipModifiers();                    // public, static, final ...
-                if (isTypeKeyword()) parseTypeDecl(anns);
-                else consume();                     // anything else: not handled yet
+            int start = pos;
+            try {
+                if (isIdent("package") || isIdent("import")) {
+                    skipToSemicolon();              // package a.b;   import x.Y;
+                } else {
+                    List<Annotation> anns = parseAnnotations();   // @RestController ...
+                    skipModifiers();                // public, static, final ...
+                    if (isTypeKeyword()) parseTypeDecl(anns);
+                    else consume();                 // anything else is not interesting
+                }
+            } catch (ParseException e) {
+                warn(e);                            // remember the problem ...
+                recover(start);                     // ... and continue after the broken part
             }
+            if (pos == start) consume();            // always make progress
         }
         return classes;
     }
@@ -118,7 +130,14 @@ public class Parser {
         if (cls.kind.equals("enum")) parseEnumConstants(cls);
 
         while (!is(Type.RBRACE) && !atEnd()) {
-            parseMember(cls);
+            int start = pos;
+            try {
+                parseMember(cls);
+            } catch (ParseException e) {
+                warn(e);                            // one broken member must not stop the whole file
+                recover(start);
+            }
+            if (pos == start) consume();            // always make progress
         }
         expect(Type.RBRACE);
     }
@@ -409,6 +428,35 @@ public class Parser {
         if (s.equals("class") || s.equals("interface") || s.equals("enum")) return true;
         return s.equals("record") && peek(1).type == Type.IDENT
                 && (peek(2).type == Type.LPAREN || peek(2).type == Type.LT);
+    }
+
+    // ------------------------------------------------------------------ error recovery
+
+    /** After an error: skip to the end of the broken member, but do not eat the class's closing '}'. */
+    private void recover(int start) {
+        if (pos == start) consume();
+        int depth = 0;
+        while (!atEnd()) {
+            Type t = cur().type;
+            if (t == Type.LBRACE) {
+                depth++;
+            } else if (t == Type.RBRACE) {
+                if (depth == 0) return;             // end of the enclosing class: leave it for the caller
+                depth--;
+                if (depth == 0) {
+                    consume();
+                    return;
+                }
+            } else if (t == Type.SEMI && depth == 0) {
+                consume();
+                return;
+            }
+            consume();
+        }
+    }
+
+    private void warn(ParseException e) {
+        warnings.add(fileName + ":" + e.line + ": " + e.getMessage());
     }
 
     // ------------------------------------------------------------------ token helpers
