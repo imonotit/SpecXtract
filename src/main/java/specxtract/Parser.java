@@ -2,6 +2,7 @@ package specxtract;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import specxtract.Token.Type;
 import specxtract.model.JavaClass;
@@ -28,6 +29,11 @@ public class Parser {
         }
     }
 
+    /** Words that may stand in front of a declaration. They carry no information for us. */
+    private static final Set<String> MODIFIERS = Set.of(
+            "public", "private", "protected", "static", "final", "abstract", "synchronized",
+            "native", "transient", "volatile", "strictfp", "default", "sealed");
+
     private final List<Token> tokens;                           // all tokens of one file
     private final String fileName;                              // only used in messages
     private int pos = 0;                                        // the token we are looking at now
@@ -46,10 +52,63 @@ public class Parser {
             if (isIdent("package") || isIdent("import")) {
                 skipToSemicolon();                  // package a.b;   import x.Y;
             } else {
-                consume();                          // everything else: not handled yet
+                skipModifiers();                    // public, static, final ...
+                if (isTypeKeyword()) parseTypeDecl();
+                else consume();                     // anything else: not handled yet
             }
         }
         return classes;
+    }
+
+    // ------------------------------------------------------------------ class level
+
+    /** class Name<T> extends A implements B, C   (the body is skipped for now). */
+    private void parseTypeDecl() {
+        if (is(Type.AT)) {                          // @interface: an annotation type, not needed
+            consume();
+            consume();
+            expectIdent();
+            skipBlock();
+            return;
+        }
+
+        JavaClass cls = new JavaClass();
+        cls.file = fileName;
+        cls.line = cur().line;
+        cls.kind = consume().text;                  // class | interface | enum | record
+        cls.name = expectIdent();
+        if (is(Type.LT)) skipAngleBrackets();       // type parameters: <T extends Foo>
+        if (cls.kind.equals("record")) skipBalanced(Type.LPAREN, Type.RPAREN);   // record components
+
+        if (isIdent("extends")) {
+            consume();
+            if (cls.kind.equals("interface")) {
+                do { cls.interfaces.add(readName()); } while (match(Type.COMMA));
+            } else {
+                cls.superClass = readName();
+            }
+        }
+        if (isIdent("implements")) {
+            consume();
+            do { cls.interfaces.add(readName()); } while (match(Type.COMMA));
+        }
+        if (isIdent("permits")) {
+            while (!is(Type.LBRACE) && !atEnd()) consume();
+        }
+
+        classes.add(cls);                           // added before the body, so nested classes come after it
+        skipBlock();                                // the class body is parsed in a later step
+    }
+
+    /** A name such as Foo or a.b.Foo (generic arguments are skipped for now). */
+    private String readName() {
+        StringBuilder sb = new StringBuilder(expectIdent());
+        while (is(Type.DOT) && peek(1).type == Type.IDENT) {
+            consume();
+            sb.append('.').append(consume().text);
+        }
+        if (is(Type.LT)) skipAngleBrackets();
+        return sb.toString();
     }
 
     // ------------------------------------------------------------------ skipping and checking helpers
@@ -58,6 +117,59 @@ public class Parser {
     private void skipToSemicolon() {
         while (!is(Type.SEMI) && !atEnd()) consume();
         match(Type.SEMI);
+    }
+
+    /** Skips modifiers such as public, static, final in front of a declaration. */
+    private void skipModifiers() {
+        while (true) {
+            if (is(Type.IDENT) && MODIFIERS.contains(cur().text)) {
+                consume();
+            } else if (isIdent("non") && peek(1).text.equals("-") && peek(2).text.equals("sealed")) {
+                consume();                          // non-sealed
+                consume();
+                consume();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /** Skips a { ... } block, counting nested braces. This is how method bodies are skipped. */
+    private void skipBlock() {
+        skipBalanced(Type.LBRACE, Type.RBRACE);
+    }
+
+    /** Skips from an opening bracket to its matching closing bracket. */
+    private void skipBalanced(Type open, Type close) {
+        expect(open);
+        int depth = 1;
+        while (depth > 0) {
+            Token t = consume();
+            if (t.type == Type.EOF) throw new ParseException("unbalanced brackets", t.line);
+            if (t.type == open) depth++;
+            else if (t.type == close) depth--;
+        }
+    }
+
+    /** Skips a <...> group, for example <T extends Foo<Bar>>. */
+    private void skipAngleBrackets() {
+        int depth = 0;
+        do {
+            Token t = consume();
+            if (t.type == Type.EOF) throw error("unterminated <...>");
+            if (t.type == Type.LT) depth++;
+            else if (t.type == Type.GT) depth--;
+        } while (depth > 0);
+    }
+
+    /** Is the current token the start of a class, interface, enum, record or @interface? */
+    private boolean isTypeKeyword() {
+        if (is(Type.AT)) return peek(1).type == Type.IDENT && peek(1).text.equals("interface");
+        if (!is(Type.IDENT)) return false;
+        String s = cur().text;
+        if (s.equals("class") || s.equals("interface") || s.equals("enum")) return true;
+        return s.equals("record") && peek(1).type == Type.IDENT
+                && (peek(2).type == Type.LPAREN || peek(2).type == Type.LT);
     }
 
     // ------------------------------------------------------------------ token helpers
