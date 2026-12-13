@@ -8,6 +8,8 @@ import specxtract.Token.Type;
 import specxtract.model.Annotation;
 import specxtract.model.Field;
 import specxtract.model.JavaClass;
+import specxtract.model.Method;
+import specxtract.model.Param;
 
 /**
  * STAGE 2 of SpecXtract: the Parser.
@@ -82,7 +84,13 @@ public class Parser {
         cls.kind = consume().text;                  // class | interface | enum | record
         cls.name = expectIdent();
         if (is(Type.LT)) parseTypeArgs();           // type parameters: <T extends Foo>
-        if (cls.kind.equals("record")) skipBalanced(Type.LPAREN, Type.RPAREN);   // record components
+        if (cls.kind.equals("record")) {            // record components act as fields
+            for (Param p : parseParams()) {
+                Field f = new Field(p.name, p.type);
+                f.annotations.addAll(p.annotations);
+                cls.fields.add(f);
+            }
+        }
 
         if (isIdent("extends")) {
             consume();
@@ -150,15 +158,23 @@ public class Parser {
             return;
         }
 
+        int line = cur().line;
         String type = parseType();
         String name = expectIdent();
 
-        if (is(Type.LPAREN)) {
-            // a method: it is parsed in the next step, skipped for now
-            skipBalanced(Type.LPAREN, Type.RPAREN);
+        if (is(Type.LPAREN)) {                                      // a method
+            Method m = new Method(name, type, line);
+            m.annotations.addAll(anns);
+            m.params.addAll(parseParams());
+            while (is(Type.LBRACKET)) {                             // old style:  int foo()[]
+                consume();
+                expect(Type.RBRACKET);
+            }
             skipThrows();
-            if (is(Type.LBRACE)) skipBlock();
-            else skipToSemicolon();
+            if (isIdent("default")) skipToSemicolon();              // annotation member:  String x() default "a";
+            else if (is(Type.LBRACE)) skipBlock();                  // the method body is skipped
+            else expect(Type.SEMI);                                 // abstract or interface method
+            cls.methods.add(m);
         } else {
             parseFieldRest(cls, anns, type, name);
         }
@@ -191,6 +207,34 @@ public class Parser {
     }
 
     // ------------------------------------------------------------------ parameters and types
+
+    /** The parameter list of a method: (@PathVariable("id") Long id, String... tags) */
+    private List<Param> parseParams() {
+        List<Param> list = new ArrayList<>();
+        expect(Type.LPAREN);
+        while (!is(Type.RPAREN) && !atEnd()) {
+            List<Annotation> anns = parseAnnotations();
+            skipModifiers();                                       // final
+            anns.addAll(parseAnnotations());                       // final @Valid Foo f
+            String type = parseType();
+            if (is(Type.DOT)) {                                    // varargs:  String... names
+                while (is(Type.DOT)) consume();
+                type += "[]";
+            }
+            String name = expectIdent();
+            while (is(Type.LBRACKET)) {                            // String names[]
+                consume();
+                expect(Type.RBRACKET);
+                type += "[]";
+            }
+            Param p = new Param(name, type);
+            p.annotations.addAll(anns);
+            list.add(p);
+            if (!match(Type.COMMA)) break;
+        }
+        expect(Type.RPAREN);
+        return list;
+    }
 
     /** Reads a type as text: String, java.util.List<User>, Map<String,List<X>>, int[] ... */
     private String parseType() {
