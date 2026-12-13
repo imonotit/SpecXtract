@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Set;
 
 import specxtract.Token.Type;
+import specxtract.model.Annotation;
 import specxtract.model.JavaClass;
 
 /**
@@ -52,8 +53,9 @@ public class Parser {
             if (isIdent("package") || isIdent("import")) {
                 skipToSemicolon();                  // package a.b;   import x.Y;
             } else {
+                List<Annotation> anns = parseAnnotations();   // @RestController ...
                 skipModifiers();                    // public, static, final ...
-                if (isTypeKeyword()) parseTypeDecl();
+                if (isTypeKeyword()) parseTypeDecl(anns);
                 else consume();                     // anything else: not handled yet
             }
         }
@@ -63,7 +65,7 @@ public class Parser {
     // ------------------------------------------------------------------ class level
 
     /** class Name<T> extends A implements B, C   (the body is skipped for now). */
-    private void parseTypeDecl() {
+    private void parseTypeDecl(List<Annotation> anns) {
         if (is(Type.AT)) {                          // @interface: an annotation type, not needed
             consume();
             consume();
@@ -75,6 +77,7 @@ public class Parser {
         JavaClass cls = new JavaClass();
         cls.file = fileName;
         cls.line = cur().line;
+        cls.annotations.addAll(anns);
         cls.kind = consume().text;                  // class | interface | enum | record
         cls.name = expectIdent();
         if (is(Type.LT)) skipAngleBrackets();       // type parameters: <T extends Foo>
@@ -109,6 +112,28 @@ public class Parser {
         }
         if (is(Type.LT)) skipAngleBrackets();
         return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ annotations
+
+    /**
+     * Reads every annotation in front of a declaration: @RestController @RequestMapping(...)
+     * For now only the name is stored; the arguments are skipped.
+     */
+    private List<Annotation> parseAnnotations() {
+        List<Annotation> list = new ArrayList<>();
+        while (is(Type.AT) && !(peek(1).type == Type.IDENT && peek(1).text.equals("interface"))) {
+            consume();                                             // @
+            String name = expectIdent();
+            while (is(Type.DOT) && peek(1).type == Type.IDENT) {   // @a.b.Name  ->  Name
+                consume();
+                name = consume().text;
+            }
+            Annotation a = new Annotation(name);
+            if (is(Type.LPAREN)) skipBalanced(Type.LPAREN, Type.RPAREN);   // arguments: next step
+            list.add(a);
+        }
+        return list;
     }
 
     // ------------------------------------------------------------------ skipping and checking helpers
