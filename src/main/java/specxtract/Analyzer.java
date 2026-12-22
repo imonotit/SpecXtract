@@ -40,9 +40,9 @@ public class Analyzer {
     public List<Endpoint> analyze() {
         List<Endpoint> result = new ArrayList<>();
         for (JavaClass controller : findControllers()) {
-            String base = basePath(controller);          // the prefix, for example "/api"
+            List<String> bases = basePaths(controller);  // the prefixes, for example "/api"
             for (Method m : controller.methods) {
-                result.addAll(readEndpoints(controller, base, m));
+                result.addAll(readEndpoints(controller, bases, m));
             }
         }
         return result;
@@ -61,23 +61,48 @@ public class Analyzer {
 
     // ------------------------------------------------------------------ endpoints: HTTP method and path
 
-    /** The prefix from @RequestMapping("/api") on the class, or "" if there is none. */
-    private String basePath(JavaClass controller) {
+    /** Prefixes from @RequestMapping("/api") or @RequestMapping({"/a", "/b"}) on the class; [""] if none. */
+    private List<String> basePaths(JavaClass controller) {
         Annotation a = controller.find("RequestMapping");
-        String path = (a == null) ? null : a.value();
-        return path == null ? "" : path;
+        if (a == null || a.values().isEmpty()) return List.of("");
+        return a.values();
     }
 
-    /** The endpoints declared by one handler method, for example @PostMapping("/login"). */
-    private List<Endpoint> readEndpoints(JavaClass controller, String base, Method m) {
+    /** The endpoints declared by one handler method: one for every prefix, path and HTTP method. */
+    private List<Endpoint> readEndpoints(JavaClass controller, List<String> bases, Method m) {
         List<Endpoint> list = new ArrayList<>();
         for (Annotation a : m.annotations) {
-            String http = MAPPING_ANNOTATIONS.get(a.name);          // PostMapping -> POST
-            if (http == null) continue;                             // some other annotation
-            String sub = a.value() == null ? "" : a.value();        // "/login"
-            list.add(new Endpoint(http, joinPath(base, sub), controller.name, m.name));
+            List<String> httpMethods = httpMethodsOf(a);
+            if (httpMethods.isEmpty()) continue;                    // not a mapping annotation
+
+            List<String> subPaths = a.values();                     // "/a", "/b"
+            if (subPaths.isEmpty()) subPaths = List.of("");         // for example a plain @GetMapping
+            for (String base : bases) {
+                for (String sub : subPaths) {
+                    for (String http : httpMethods) {
+                        list.add(new Endpoint(http, joinPath(base, sub), controller.name, m.name));
+                    }
+                }
+            }
         }
         return list;
+    }
+
+    /**
+     * GET, POST ... for the shortcut annotations. For @RequestMapping: the methods of method = ...,
+     * or ANY when no method is given (Spring then accepts every HTTP method).
+     * An empty list means: this is not a mapping annotation.
+     */
+    private List<String> httpMethodsOf(Annotation a) {
+        String shortcut = MAPPING_ANNOTATIONS.get(a.name);
+        if (shortcut != null) return List.of(shortcut);
+        if (!a.name.equals("RequestMapping")) return List.of();
+
+        List<String> raw = a.args.get("method");                    // RequestMethod.GET
+        if (raw == null || raw.isEmpty()) return List.of("ANY");
+        List<String> result = new ArrayList<>();
+        for (String r : raw) result.add(lastSegment(r).toUpperCase());
+        return result;
     }
 
     // ------------------------------------------------------------------ paths
@@ -92,5 +117,13 @@ public class Analyzer {
             joined = joined.substring(0, joined.length() - 1);             // no slash at the end
         }
         return joined;
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /** "RequestMethod.GET" -> "GET" */
+    private static String lastSegment(String text) {
+        int dot = text.lastIndexOf('.');
+        return dot < 0 ? text : text.substring(dot + 1);
     }
 }
