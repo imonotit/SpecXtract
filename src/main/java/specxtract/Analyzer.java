@@ -6,8 +6,10 @@ import java.util.Map;
 
 import specxtract.model.Annotation;
 import specxtract.model.Endpoint;
+import specxtract.model.EndpointParam;
 import specxtract.model.JavaClass;
 import specxtract.model.Method;
+import specxtract.model.Param;
 
 /**
  * STAGE 3 of SpecXtract: the Analyzer.
@@ -27,6 +29,10 @@ public class Analyzer {
     private static final Map<String, String> MAPPING_ANNOTATIONS = Map.of(
             "GetMapping", "GET", "PostMapping", "POST", "PutMapping", "PUT",
             "DeleteMapping", "DELETE", "PatchMapping", "PATCH");
+
+    /** The annotations that say where a parameter comes from. */
+    private static final Map<String, String> PARAM_LOCATIONS = Map.of(
+            "PathVariable", "path", "RequestParam", "query", "RequestHeader", "header");
 
     private final List<JavaClass> classes;                      // every class of the project
 
@@ -85,6 +91,9 @@ public class Analyzer {
                 }
             }
         }
+        for (Endpoint e : list) {
+            addParams(e, m);
+        }
         return list;
     }
 
@@ -117,6 +126,20 @@ public class Analyzer {
             joined = joined.substring(0, joined.length() - 1);             // no slash at the end
         }
         return joined;
+    }
+
+    // ------------------------------------------------------------------ parameters
+
+    /** Reads the parameters of the handler method that come from the URL or from headers. */
+    private void addParams(Endpoint e, Method m) {
+        for (Param p : m.params) {
+            for (Annotation a : p.annotations) {
+                String location = PARAM_LOCATIONS.get(a.name);      // PathVariable -> path
+                if (location == null) continue;
+                e.params.add(new EndpointParam(p.name, location, p.type, true));
+                break;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ helpers
