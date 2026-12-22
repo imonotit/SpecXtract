@@ -75,8 +75,22 @@ public class Analyzer {
             String http = MAPPING_ANNOTATIONS.get(a.name);          // PostMapping -> POST
             if (http == null) continue;                             // some other annotation
             String sub = a.value() == null ? "" : a.value();        // "/login"
-            list.add(new Endpoint(http, base + sub, controller.name, m.name));
+            list.add(new Endpoint(http, joinPath(base, sub), controller.name, m.name));
         }
         return list;
+    }
+
+    // ------------------------------------------------------------------ paths
+
+    /**
+     * Joins two path parts with exactly one '/' between them:
+     *   "/api" + "/login" -> "/api/login",   "api/" + "login" -> "/api/login",   "" + "" -> "/"
+     */
+    static String joinPath(String base, String sub) {
+        String joined = ("/" + base + "/" + sub).replaceAll("/+", "/");    // no double slashes
+        if (joined.length() > 1 && joined.endsWith("/")) {
+            joined = joined.substring(0, joined.length() - 1);             // no slash at the end
+        }
+        return joined;
     }
 }
