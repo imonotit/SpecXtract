@@ -2,12 +2,15 @@ package specxtract;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import specxtract.model.Annotation;
 import specxtract.model.Endpoint;
 import specxtract.model.EndpointParam;
+import specxtract.model.Field;
 import specxtract.model.JavaClass;
 import specxtract.model.Method;
 import specxtract.model.Param;
@@ -34,6 +37,9 @@ public class Analyzer {
     /** The annotations that say where a parameter comes from. */
     private static final Map<String, String> PARAM_LOCATIONS = Map.of(
             "PathVariable", "path", "RequestParam", "query", "RequestHeader", "header");
+
+    /** Types that only wrap another type: List<User> has the fields of User. */
+    private static final Set<String> COLLECTIONS = Set.of("List", "Set", "Collection", "Iterable", "Optional");
 
     private final List<JavaClass> classes;                      // every class of the project
     private final Map<String, JavaClass> byName = new HashMap<>();   // simple class name -> class
@@ -138,7 +144,9 @@ public class Analyzer {
         for (Param p : m.params) {
             Annotation body = p.find("RequestBody");
             if (body != null) {                                     // the whole request body
-                e.params.add(new EndpointParam(p.name, "body", p.type, isRequired(body)));
+                EndpointParam bodyParam = new EndpointParam(p.name, "body", p.type, isRequired(body));
+                expandFields(bodyParam, p.type, new HashSet<>());   // LoginRequest -> username, password
+                e.params.add(bodyParam);
                 continue;
             }
 
@@ -180,6 +188,54 @@ public class Analyzer {
         int dot = t.lastIndexOf('.');
         if (dot >= 0) t = t.substring(dot + 1);
         return t.trim();
+    }
+
+    /** List<User> and User[] -> User.  Any other type is returned unchanged. */
+    private static String elementType(String type) {
+        String t = type.trim();
+        if (t.endsWith("[]")) return elementType(t.substring(0, t.length() - 2));
+        int lt = t.indexOf('<');
+        if (lt > 0 && t.endsWith(">") && COLLECTIONS.contains(simpleName(t))) {
+            return elementType(t.substring(lt + 1, t.length() - 1));
+        }
+        return t;
+    }
+
+    /**
+     * Fills target.fields with the fields of the class behind 'type', including inherited fields.
+     * Nested classes are expanded too. 'visiting' holds the classes we are inside of right now,
+     * so a class that contains itself (User -> Address -> User) does not loop forever.
+     */
+    private void expandFields(EndpointParam target, String type, Set<String> visiting) {
+        JavaClass cls = lookup(elementType(type));
+        if (cls == null) return;                                    // String, int, ... or a class we do not have
+        if (cls.kind.equals("enum")) {
+            target.enumValues.addAll(cls.enumConstants);
+            return;
+        }
+        if (!visiting.add(cls.name)) return;                        // already inside this class: stop
+        collectFields(target, cls, visiting);
+        visiting.remove(cls.name);
+    }
+
+    private void collectFields(EndpointParam target, JavaClass cls, Set<String> visiting) {
+        JavaClass parent = cls.superClass == null ? null : lookup(cls.superClass);
+        if (parent != null && visiting.add(parent.name)) {          // inherited fields come first
+            collectFields(target, parent, visiting);
+            visiting.remove(parent.name);
+        }
+        for (Field f : cls.fields) {
+            if (isConstant(f.name)) continue;
+            EndpointParam field = new EndpointParam(f.name, "field", f.type, false);
+            expandFields(field, f.type, visiting);
+            target.fields.add(field);
+        }
+    }
+
+    /** serialVersionUID and CONSTANT_NAMES are static fields: they are not data of the object. */
+    private static boolean isConstant(String name) {
+        return name.equals("serialVersionUID")
+                || (name.equals(name.toUpperCase()) && !name.equals(name.toLowerCase()));
     }
 
     // ------------------------------------------------------------------ helpers
