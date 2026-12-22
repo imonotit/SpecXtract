@@ -1,6 +1,7 @@
 package specxtract;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -35,9 +36,11 @@ public class Analyzer {
             "PathVariable", "path", "RequestParam", "query", "RequestHeader", "header");
 
     private final List<JavaClass> classes;                      // every class of the project
+    private final Map<String, JavaClass> byName = new HashMap<>();   // simple class name -> class
 
     public Analyzer(List<JavaClass> classes) {
         this.classes = classes;
+        for (JavaClass c : classes) byName.putIfAbsent(c.name, c);
     }
 
     // ------------------------------------------------------------------ main method
@@ -159,6 +162,24 @@ public class Analyzer {
     private boolean isRequired(Annotation a) {
         if ("false".equals(a.getFirst("required"))) return false;
         return a.getFirst("defaultValue") == null;
+    }
+
+    // ------------------------------------------------------------------ classes and types
+
+    /** Finds a class of the project by a type written in code: User, a.b.User, List<User>, User[] ... */
+    private JavaClass lookup(String type) {
+        return byName.get(simpleName(type));
+    }
+
+    /** "a.b.User" -> "User",  "List<User>" -> "List",  "User[]" -> "User" */
+    private static String simpleName(String type) {
+        String t = type.trim();
+        int lt = t.indexOf('<');
+        if (lt >= 0) t = t.substring(0, lt);
+        t = t.replace("[]", "");
+        int dot = t.lastIndexOf('.');
+        if (dot >= 0) t = t.substring(dot + 1);
+        return t.trim();
     }
 
     // ------------------------------------------------------------------ helpers
