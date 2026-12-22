@@ -41,6 +41,9 @@ public class Analyzer {
     /** Types that only wrap another type: List<User> has the fields of User. */
     private static final Set<String> COLLECTIONS = Set.of("List", "Set", "Collection", "Iterable", "Optional");
 
+    private static final Set<String> PRIMITIVES = Set.of(
+            "int", "long", "short", "byte", "boolean", "char", "float", "double");
+
     private final List<JavaClass> classes;                      // every class of the project
     private final Map<String, JavaClass> byName = new HashMap<>();   // simple class name -> class
 
@@ -226,10 +229,15 @@ public class Analyzer {
         }
         for (Field f : cls.fields) {
             if (isConstant(f.name)) continue;
-            EndpointParam field = new EndpointParam(f.name, "field", f.type, false);
+            EndpointParam field = new EndpointParam(f.name, "field", f.type, isRequiredField(f));
             expandFields(field, f.type, visiting);
             target.fields.add(field);
         }
+    }
+
+    /** A field is required if it has @NotNull, @NotEmpty or @NotBlank, or if its type is a primitive (int cannot be null). */
+    private static boolean isRequiredField(Field f) {
+        return f.has("NotNull") || f.has("NotEmpty") || f.has("NotBlank") || PRIMITIVES.contains(f.type);
     }
 
     /** serialVersionUID and CONSTANT_NAMES are static fields: they are not data of the object. */
