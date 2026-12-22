@@ -136,10 +136,23 @@ public class Analyzer {
             for (Annotation a : p.annotations) {
                 String location = PARAM_LOCATIONS.get(a.name);      // PathVariable -> path
                 if (location == null) continue;
-                e.params.add(new EndpointParam(p.name, location, p.type, true));
+                e.params.add(new EndpointParam(nameOf(a, p.name), location, p.type, isRequired(a)));
                 break;
             }
         }
+    }
+
+    /** @PathVariable("id") or @PathVariable(name = "id"); without a name: the Java parameter name. */
+    private String nameOf(Annotation a, String javaName) {
+        String name = a.value();
+        if (name == null) name = a.getFirst("name");
+        return (name == null || name.isEmpty()) ? javaName : name;
+    }
+
+    /** required = false, or a defaultValue, makes a parameter optional. */
+    private boolean isRequired(Annotation a) {
+        if ("false".equals(a.getFirst("required"))) return false;
+        return a.getFirst("defaultValue") == null;
     }
 
     // ------------------------------------------------------------------ helpers
