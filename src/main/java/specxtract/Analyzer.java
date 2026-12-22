@@ -51,12 +51,29 @@ public class Analyzer {
             Map.entry("FORBIDDEN", 403), Map.entry("NOT_FOUND", 404), Map.entry("CONFLICT", 409),
             Map.entry("INTERNAL_SERVER_ERROR", 500));
 
+    /** Parameters Spring fills in itself. They are not part of the API, so no warning for them. */
+    private static final Set<String> IGNORED_TYPES = Set.of(
+            "Model", "ModelMap", "BindingResult", "Errors", "RedirectAttributes", "HttpServletRequest",
+            "HttpServletResponse", "HttpSession", "WebRequest", "Principal", "Locale", "Authentication");
+
+    /** Types that need no class of the project to be understood. */
+    private static final Set<String> SIMPLE_TYPES = Set.of(
+            "String", "Integer", "Long", "Short", "Byte", "Boolean", "Character", "Double", "Float",
+            "int", "long", "short", "byte", "boolean", "char", "double", "float", "Object", "Map",
+            "BigDecimal", "BigInteger", "Date", "LocalDate", "LocalDateTime", "LocalTime", "Instant",
+            "UUID", "JsonNode");
+
     private final List<JavaClass> classes;                      // every class of the project
     private final Map<String, JavaClass> byName = new HashMap<>();   // simple class name -> class
+    private final List<String> warnings = new ArrayList<>();         // things we could not resolve
 
     public Analyzer(List<JavaClass> classes) {
         this.classes = classes;
         for (JavaClass c : classes) byName.putIfAbsent(c.name, c);
+    }
+
+    public List<String> getWarnings() {
+        return warnings;
     }
 
     // ------------------------------------------------------------------ main method
@@ -102,8 +119,11 @@ public class Analyzer {
 
             List<String> subPaths = a.values();                     // "/a", "/b"
             if (subPaths.isEmpty()) subPaths = List.of("");         // for example a plain @GetMapping
+            String where = controller.name + "." + m.name;
             for (String base : bases) {
+                checkPath(where, base);
                 for (String sub : subPaths) {
+                    checkPath(where, sub);
                     for (String http : httpMethods) {
                         list.add(new Endpoint(http, joinPath(base, sub), controller.name, m.name));
                     }
@@ -148,6 +168,15 @@ public class Analyzer {
         return joined;
     }
 
+    /** A path that is not plain text (a constant like API.LOGIN, or "A" + "/b") is kept as written, with a warning. */
+    private void checkPath(String where, String path) {
+        boolean constantName = path.matches("[A-Za-z_$][A-Za-z0-9_$.]*")
+                && (path.contains(".") || path.equals(path.toUpperCase()));
+        if (constantName || path.contains("\"") || path.contains("+")) {
+            warn(where, "path '" + path + "' looks like a constant or an expression, it is kept as written");
+        }
+    }
+
     // ------------------------------------------------------------------ parameters
 
     /** Reads the parameters of the handler method: from the URL, from headers, or the request body. */
@@ -157,15 +186,24 @@ public class Analyzer {
             if (body != null) {                                     // the whole request body
                 EndpointParam bodyParam = new EndpointParam(p.name, "body", p.type, isRequired(body));
                 expandFields(bodyParam, p.type, new HashSet<>());   // LoginRequest -> username, password
+                if (isUnknownClass(p.type)) {
+                    warn(e, "class '" + elementType(p.type) + "' of the request body was not found, its fields are unknown");
+                }
                 e.params.add(bodyParam);
                 continue;
             }
 
+            boolean found = false;
             for (Annotation a : p.annotations) {
                 String location = PARAM_LOCATIONS.get(a.name);      // PathVariable -> path
                 if (location == null) continue;
                 e.params.add(new EndpointParam(nameOf(a, p.name), location, p.type, isRequired(a)));
+                found = true;
                 break;
+            }
+            if (!found && !IGNORED_TYPES.contains(simpleName(p.type))) {
+                warn(e, "parameter '" + p.name + "' (" + p.type
+                        + ") has no @PathVariable, @RequestParam, @RequestHeader or @RequestBody, skipped");
             }
         }
     }
@@ -254,12 +292,18 @@ public class Analyzer {
                 || (name.equals(name.toUpperCase()) && !name.equals(name.toLowerCase()));
     }
 
+    /** True for a type that is neither a simple type nor a class of the project. */
+    private boolean isUnknownClass(String type) {
+        String base = elementType(type);
+        return lookup(base) == null && !SIMPLE_TYPES.contains(simpleName(base));
+    }
+
     // ------------------------------------------------------------------ response
 
     /** The response of the handler: type of the body and the status of a successful call. */
     private void addResponse(Endpoint e, Method m) {
         e.responseType = unwrapResponse(m.returnType);
-        e.responseStatus = statusOf(m);
+        e.responseStatus = statusOf(e, m);
     }
 
     /** ResponseEntity<User> -> User.  void -> null (no body).  Any other type is returned unchanged. */
@@ -280,12 +324,13 @@ public class Analyzer {
     }
 
     /** 200 by default (that is what Spring does). @ResponseStatus(HttpStatus.CREATED) gives 201. */
-    private static int statusOf(Method m) {
+    private int statusOf(Endpoint e, Method m) {
         Annotation a = m.find("ResponseStatus");
         if (a == null) return 200;
         String raw = a.value();                                     // HttpStatus.CREATED
         if (raw == null) raw = a.getFirst("code");                  // code = HttpStatus.CREATED
         Integer code = raw == null ? null : STATUS_CODES.get(lastSegment(raw));
+        if (raw != null && code == null) warn(e, "unknown status '" + raw + "', 200 is assumed");
         return code == null ? 200 : code;
     }
 
@@ -295,5 +340,15 @@ public class Analyzer {
     private static String lastSegment(String text) {
         int dot = text.lastIndexOf('.');
         return dot < 0 ? text : text.substring(dot + 1);
+    }
+
+    private void warn(Endpoint e, String message) {
+        warn(e.controller + "." + e.handler, message);
+    }
+
+    /** Remembers a warning (the same warning is stored only once). */
+    private void warn(String where, String message) {
+        String w = where + ": " + message;
+        if (!warnings.contains(w)) warnings.add(w);
     }
 }
