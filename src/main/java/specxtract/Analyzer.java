@@ -3,6 +3,7 @@ package specxtract;
 import java.util.ArrayList;
 import java.util.List;
 
+import specxtract.model.Annotation;
 import specxtract.model.Endpoint;
 import specxtract.model.JavaClass;
 
@@ -32,7 +33,7 @@ public class Analyzer {
     public List<Endpoint> analyze() {
         List<Endpoint> result = new ArrayList<>();
         for (JavaClass controller : findControllers()) {
-            // the endpoints of a controller are read in the next steps
+            String base = basePath(controller);          // the prefix, for example "/api"
         }
         return result;
     }
@@ -46,5 +47,14 @@ public class Analyzer {
             if (c.has("RestController") || c.has("Controller")) list.add(c);
         }
         return list;
+    }
+
+    // ------------------------------------------------------------------ endpoints: HTTP method and path
+
+    /** The prefix from @RequestMapping("/api") on the class, or "" if there is none. */
+    private String basePath(JavaClass controller) {
+        Annotation a = controller.find("RequestMapping");
+        String path = (a == null) ? null : a.value();
+        return path == null ? "" : path;
     }
 }
