@@ -44,6 +44,13 @@ public class Analyzer {
     private static final Set<String> PRIMITIVES = Set.of(
             "int", "long", "short", "byte", "boolean", "char", "float", "double");
 
+    /** Names of HttpStatus constants and their numbers (the common ones). */
+    private static final Map<String, Integer> STATUS_CODES = Map.ofEntries(
+            Map.entry("OK", 200), Map.entry("CREATED", 201), Map.entry("ACCEPTED", 202),
+            Map.entry("NO_CONTENT", 204), Map.entry("BAD_REQUEST", 400), Map.entry("UNAUTHORIZED", 401),
+            Map.entry("FORBIDDEN", 403), Map.entry("NOT_FOUND", 404), Map.entry("CONFLICT", 409),
+            Map.entry("INTERNAL_SERVER_ERROR", 500));
+
     private final List<JavaClass> classes;                      // every class of the project
     private final Map<String, JavaClass> byName = new HashMap<>();   // simple class name -> class
 
@@ -105,6 +112,7 @@ public class Analyzer {
         }
         for (Endpoint e : list) {
             addParams(e, m);
+            addResponse(e, m);
         }
         return list;
     }
@@ -244,6 +252,41 @@ public class Analyzer {
     private static boolean isConstant(String name) {
         return name.equals("serialVersionUID")
                 || (name.equals(name.toUpperCase()) && !name.equals(name.toLowerCase()));
+    }
+
+    // ------------------------------------------------------------------ response
+
+    /** The response of the handler: type of the body and the status of a successful call. */
+    private void addResponse(Endpoint e, Method m) {
+        e.responseType = unwrapResponse(m.returnType);
+        e.responseStatus = statusOf(m);
+    }
+
+    /** ResponseEntity<User> -> User.  void -> null (no body).  Any other type is returned unchanged. */
+    private static String unwrapResponse(String returnType) {
+        String t = returnType.trim();
+        if (t.equals("void") || t.equals("Void")) return null;
+
+        String outer = simpleName(t);
+        if (outer.equals("ResponseEntity") || outer.equals("DeferredResult")) {
+            int lt = t.indexOf('<');
+            if (lt < 0) return "Object";                            // raw ResponseEntity
+            String inner = t.substring(lt + 1, t.lastIndexOf('>')).trim();
+            if (inner.equals("Void")) return null;
+            if (inner.startsWith("?")) return "Object";             // ResponseEntity<?>
+            return inner;
+        }
+        return t;
+    }
+
+    /** 200 by default (that is what Spring does). @ResponseStatus(HttpStatus.CREATED) gives 201. */
+    private static int statusOf(Method m) {
+        Annotation a = m.find("ResponseStatus");
+        if (a == null) return 200;
+        String raw = a.value();                                     // HttpStatus.CREATED
+        if (raw == null) raw = a.getFirst("code");                  // code = HttpStatus.CREATED
+        Integer code = raw == null ? null : STATUS_CODES.get(lastSegment(raw));
+        return code == null ? 200 : code;
     }
 
     // ------------------------------------------------------------------ helpers
