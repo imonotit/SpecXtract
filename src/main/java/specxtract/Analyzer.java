@@ -130,9 +130,15 @@ public class Analyzer {
 
     // ------------------------------------------------------------------ parameters
 
-    /** Reads the parameters of the handler method that come from the URL or from headers. */
+    /** Reads the parameters of the handler method: from the URL, from headers, or the request body. */
     private void addParams(Endpoint e, Method m) {
         for (Param p : m.params) {
+            Annotation body = p.find("RequestBody");
+            if (body != null) {                                     // the whole request body
+                e.params.add(new EndpointParam(p.name, "body", p.type, isRequired(body)));
+                continue;
+            }
+
             for (Annotation a : p.annotations) {
                 String location = PARAM_LOCATIONS.get(a.name);      // PathVariable -> path
                 if (location == null) continue;
