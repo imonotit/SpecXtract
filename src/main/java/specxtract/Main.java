@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import specxtract.model.Endpoint;
+import specxtract.model.EndpointParam;
 import specxtract.model.Field;
 import specxtract.model.JavaClass;
 import specxtract.model.Method;
@@ -20,22 +22,27 @@ import specxtract.model.Param;
  *
  *   java -cp out specxtract.Main samples                       Lexer: print every token
  *   java -cp out specxtract.Main --parse samples               Lexer + Parser: print every class found
+ *   java -cp out specxtract.Main --analyze samples             Lexer + Parser + Analyzer: print every endpoint
  *   java -cp out specxtract.Main --parse samples/AuthController.java   (a single file works too)
  */
 public class Main {
 
     public static void main(String[] args) throws IOException {
         boolean parse = args.length == 2 && args[0].equals("--parse");
-        if (args.length != 1 && !parse) {
+        boolean analyze = args.length == 2 && args[0].equals("--analyze");
+        if (args.length != 1 && !parse && !analyze) {
             System.out.println("Usage: java -cp out specxtract.Main <file-or-folder>");
             System.out.println("       java -cp out specxtract.Main --parse <file-or-folder>");
+            System.out.println("       java -cp out specxtract.Main --analyze <file-or-folder>");
             return;
         }
 
-        Path path = Paths.get(args[parse ? 1 : 0]);
+        Path path = Paths.get(args[(parse || analyze) ? 1 : 0]);
         List<Path> files = Files.isDirectory(path) ? findJavaFiles(path) : List.of(path);
 
-        if (parse) {
+        if (analyze) {
+            printEndpoints(files);
+        } else if (parse) {
             printClasses(files);
         } else {
             printTokens(files);
@@ -97,6 +104,52 @@ public class Main {
 
     private static String notes(List<?> annotations) {
         return annotations.isEmpty() ? "" : "   " + annotations;
+    }
+
+    // ------------------------------------------------------------ Analyzer output
+
+    private static void printEndpoints(List<Path> files) throws IOException {
+        List<JavaClass> all = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+
+        for (Path file : files) {
+            List<Token> tokens = new Lexer(read(file)).tokenize();    // stage 1
+            Parser parser = new Parser(tokens, file.toString());      // stage 2
+            all.addAll(parser.parse());
+            warnings.addAll(parser.getWarnings());
+        }
+
+        // stage 3: the Analyzer gets the classes of ALL files, because a request body class
+        // is often declared in another file than the controller
+        Analyzer analyzer = new Analyzer(all);
+        List<Endpoint> endpoints = analyzer.analyze();
+        warnings.addAll(analyzer.getWarnings());
+
+        for (Endpoint e : endpoints) printEndpoint(e);
+
+        System.out.println(endpoints.size() + " endpoints found, " + warnings.size() + " warnings");
+        for (String w : warnings) System.out.println("WARNING " + w);
+    }
+
+    private static void printEndpoint(Endpoint e) {
+        System.out.println(e.httpMethod + " " + e.path + "   (" + e.controller + "." + e.handler + ")");
+        for (EndpointParam p : e.params) {
+            System.out.println("  " + p.location + " " + p.name + " : " + p.type
+                    + (p.required ? " (required)" : " (optional)"));
+            printFields(p, "      ");
+        }
+        System.out.println("  response: " + e.responseStatus + " "
+                + (e.responseType == null ? "(no body)" : e.responseType));
+        System.out.println();
+    }
+
+    /** The fields of a request body, indented; nested classes are indented further. */
+    private static void printFields(EndpointParam p, String indent) {
+        for (EndpointParam f : p.fields) {
+            String enums = f.enumValues.isEmpty() ? "" : " " + f.enumValues;
+            System.out.println(indent + f.name + " : " + f.type + (f.required ? " (required)" : "") + enums);
+            printFields(f, indent + "  ");
+        }
     }
 
     // ------------------------------------------------------------ helpers
