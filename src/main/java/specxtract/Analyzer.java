@@ -2,10 +2,12 @@ package specxtract;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import specxtract.model.Annotation;
 import specxtract.model.Endpoint;
 import specxtract.model.JavaClass;
+import specxtract.model.Method;
 
 /**
  * STAGE 3 of SpecXtract: the Analyzer.
@@ -21,6 +23,11 @@ import specxtract.model.JavaClass;
  */
 public class Analyzer {
 
+    /** The shortcut mapping annotations and the HTTP method each one means. */
+    private static final Map<String, String> MAPPING_ANNOTATIONS = Map.of(
+            "GetMapping", "GET", "PostMapping", "POST", "PutMapping", "PUT",
+            "DeleteMapping", "DELETE", "PatchMapping", "PATCH");
+
     private final List<JavaClass> classes;                      // every class of the project
 
     public Analyzer(List<JavaClass> classes) {
@@ -34,6 +41,9 @@ public class Analyzer {
         List<Endpoint> result = new ArrayList<>();
         for (JavaClass controller : findControllers()) {
             String base = basePath(controller);          // the prefix, for example "/api"
+            for (Method m : controller.methods) {
+                result.addAll(readEndpoints(controller, base, m));
+            }
         }
         return result;
     }
@@ -56,5 +66,17 @@ public class Analyzer {
         Annotation a = controller.find("RequestMapping");
         String path = (a == null) ? null : a.value();
         return path == null ? "" : path;
+    }
+
+    /** The endpoints declared by one handler method, for example @PostMapping("/login"). */
+    private List<Endpoint> readEndpoints(JavaClass controller, String base, Method m) {
+        List<Endpoint> list = new ArrayList<>();
+        for (Annotation a : m.annotations) {
+            String http = MAPPING_ANNOTATIONS.get(a.name);          // PostMapping -> POST
+            if (http == null) continue;                             // some other annotation
+            String sub = a.value() == null ? "" : a.value();        // "/login"
+            list.add(new Endpoint(http, base + sub, controller.name, m.name));
+        }
+        return list;
     }
 }
