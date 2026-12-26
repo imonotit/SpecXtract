@@ -2,9 +2,11 @@ package specxtract;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -32,8 +34,12 @@ public class OpenApiWriter {
             200, "OK", 201, "Created", 202, "Accepted", 204, "No Content", 400, "Bad Request",
             401, "Unauthorized", 403, "Forbidden", 404, "Not Found", 409, "Conflict", 500, "Internal Server Error");
 
+    private static final Set<String> LISTS = Set.of("List", "Set", "Collection", "Iterable");
+
     private final List<String> warnings = new ArrayList<>();          // things that could not be written correctly
     private final Map<String, Integer> operationIds = new HashMap<>();    // handler name -> how often used
+    private final Set<String> schemaNames = new HashSet<>();                 // classes that get a schema
+    private final Map<String, Object> schemas = new LinkedHashMap<>();       // components/schemas
 
     // ------------------------------------------------------------------ main method
 
@@ -41,11 +47,20 @@ public class OpenApiWriter {
     public String write(List<Endpoint> endpoints) {
         warnings.clear();
         operationIds.clear();
+        schemaNames.clear();
+        schemas.clear();
+
+        collectSchemas(endpoints);                                  // first: so every $ref target is known
 
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("openapi", "3.0.3");
         root.put("info", info());
         root.put("paths", paths(endpoints));
+        if (!schemas.isEmpty()) {
+            Map<String, Object> components = new LinkedHashMap<>();
+            components.put("schemas", schemas);
+            root.put("components", components);
+        }
         return JsonWriter.toJson(root);
     }
 
@@ -184,9 +199,27 @@ public class OpenApiWriter {
 
     // ------------------------------------------------------------------ schemas (Java type -> OpenAPI type)
 
-    /** Java type written in code -> OpenAPI schema. Simple types only for now. */
+    /** Java type written in code -> OpenAPI schema. */
     private Map<String, Object> schemaOf(String type, EndpointParam p) {
-        switch (Analyzer.simpleName(type)) {
+        String t = type.trim();
+        if (t.startsWith("?")) return new LinkedHashMap<String, Object>();            // wildcard: any value
+        if (t.equals("byte[]")) return schema("string", "byte");
+        if (t.endsWith("[]")) return arrayOf(schemaOf(t.substring(0, t.length() - 2), p));
+
+        String name = Analyzer.simpleName(t);
+        List<String> args = typeArgs(t);                                              // List<User> -> [User]
+
+        if (LISTS.contains(name)) {
+            return arrayOf(args.isEmpty() ? new LinkedHashMap<String, Object>() : schemaOf(args.get(0), p));
+        }
+        if (name.equals("Optional") && !args.isEmpty()) return schemaOf(args.get(0), p);
+        if (name.equals("Map")) {
+            Map<String, Object> s = schema("object", null);
+            if (args.size() == 2) s.put("additionalProperties", schemaOf(args.get(1), p));
+            return s;
+        }
+
+        switch (name) {
             case "String": case "char": case "Character":
                 return schema("string", null);
             case "int": case "Integer": case "short": case "Short": case "byte": case "Byte":
@@ -212,11 +245,85 @@ public class OpenApiWriter {
             case "Object": case "JsonNode":
                 return new LinkedHashMap<String, Object>();          // any value
             default:
-                if (p != null && !p.fields.isEmpty()) {              // a class with fields: refer to its schema
-                    return ref(Analyzer.simpleName(Analyzer.elementType(type)));
-                }
-                return schema("object", null);
+                break;
         }
+
+        if (p != null && !p.enumValues.isEmpty()) {                  // an enum: a string with fixed values
+            Map<String, Object> s = schema("string", null);
+            s.put("enum", new ArrayList<>(p.enumValues));
+            return s;
+        }
+        if (schemaNames.contains(name)) return ref(name);            // a class of the project
+        return schema("object", null);                               // a class we know nothing about
+    }
+
+    /** The arguments of a generic type: Map<String,List<X>> -> [String, List<X>] */
+    private static List<String> typeArgs(String type) {
+        List<String> args = new ArrayList<>();
+        int lt = type.indexOf('<');
+        int gt = type.lastIndexOf('>');
+        if (lt < 0 || gt < lt) return args;
+
+        String inner = type.substring(lt + 1, gt);
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < inner.length(); i++) {
+            char c = inner.charAt(i);
+            if (c == '<') depth++;
+            else if (c == '>') depth--;
+            else if (c == ',' && depth == 0) {                       // a comma between two arguments
+                args.add(inner.substring(start, i).trim());
+                start = i + 1;
+            }
+        }
+        args.add(inner.substring(start).trim());
+        return args;
+    }
+
+    /** The name of the class behind a type: List<User> -> User */
+    private static String className(String type) {
+        return Analyzer.simpleName(Analyzer.elementType(type));
+    }
+
+    /** Finds every class that needs a schema (request bodies, responses and the classes inside them). */
+    private void collectSchemas(List<Endpoint> endpoints) {
+        for (Endpoint e : endpoints) {
+            for (EndpointParam p : e.params) {
+                if (p.location.equals("body")) collectNames(p);
+            }
+            if (e.response != null) collectNames(e.response);
+        }
+        for (Endpoint e : endpoints) {
+            for (EndpointParam p : e.params) {
+                if (p.location.equals("body")) buildSchemas(p);
+            }
+            if (e.response != null) buildSchemas(e.response);
+        }
+    }
+
+    /** Pass 1: remember the names, so a schema can refer to a class that is written later (or to itself). */
+    private void collectNames(EndpointParam p) {
+        if (!p.fields.isEmpty()) schemaNames.add(className(p.type));
+        for (EndpointParam f : p.fields) collectNames(f);
+    }
+
+    /** Pass 2: write the schema of this class and of every class inside it. */
+    private void buildSchemas(EndpointParam p) {
+        if (!p.fields.isEmpty()) {
+            schemas.putIfAbsent(className(p.type), classSchema(p));
+        }
+        for (EndpointParam f : p.fields) buildSchemas(f);
+    }
+
+    /** {"type": "object", "properties": {...}} */
+    private Map<String, Object> classSchema(EndpointParam p) {
+        Map<String, Object> s = schema("object", null);
+        Map<String, Object> properties = new LinkedHashMap<>();
+        for (EndpointParam f : p.fields) {
+            properties.put(f.name, schemaOf(f.type, f));
+        }
+        s.put("properties", properties);
+        return s;
     }
 
     // ------------------------------------------------------------------ helpers
@@ -261,5 +368,11 @@ public class OpenApiWriter {
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("application/json", media);
         return content;
+    }
+
+    private static Map<String, Object> arrayOf(Map<String, Object> items) {
+        Map<String, Object> s = schema("array", null);
+        s.put("items", items);
+        return s;
     }
 }
