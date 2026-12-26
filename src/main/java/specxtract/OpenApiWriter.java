@@ -27,6 +27,11 @@ public class OpenApiWriter {
 
     private static final Pattern PATH_VARIABLE = Pattern.compile("\\{([^}]+)\\}");
 
+    /** Text for the common status codes. */
+    private static final Map<Integer, String> REASONS = Map.of(
+            200, "OK", 201, "Created", 202, "Accepted", 204, "No Content", 400, "Bad Request",
+            401, "Unauthorized", 403, "Forbidden", 404, "Not Found", 409, "Conflict", 500, "Internal Server Error");
+
     private final List<String> warnings = new ArrayList<>();          // things that could not be written correctly
     private final Map<String, Integer> operationIds = new HashMap<>();    // handler name -> how often used
 
@@ -91,9 +96,7 @@ public class OpenApiWriter {
         EndpointParam body = bodyOf(e);
         if (body != null) op.put("requestBody", requestBody(body));
 
-        Map<String, Object> responses = new LinkedHashMap<>();
-        responses.put("200", description("OK"));                     // the real response comes in a later step
-        op.put("responses", responses);
+        op.put("responses", responses(e));
         return op;
     }
 
@@ -162,6 +165,21 @@ public class OpenApiWriter {
         body.put("required", p.required);
         body.put("content", jsonContent(schemaOf(p.type, p)));
         return body;
+    }
+
+    // ------------------------------------------------------------------ responses
+
+    /** The successful response: status code, and the body if there is one. */
+    private Map<String, Object> responses(Endpoint e) {
+        Map<String, Object> response = description(REASONS.getOrDefault(e.responseStatus, "Response"));
+        if (e.responseType != null) {
+            EndpointParam body = e.response != null
+                    ? e.response : new EndpointParam("response", "response", e.responseType, false);
+            response.put("content", jsonContent(schemaOf(e.responseType, body)));
+        }
+        Map<String, Object> responses = new LinkedHashMap<>();
+        responses.put(String.valueOf(e.responseStatus), response);
+        return responses;
     }
 
     // ------------------------------------------------------------------ schemas (Java type -> OpenAPI type)
