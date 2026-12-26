@@ -88,6 +88,9 @@ public class OpenApiWriter {
         addMissingPathVariables(e, path, parameters);
         if (!parameters.isEmpty()) op.put("parameters", parameters);
 
+        EndpointParam body = bodyOf(e);
+        if (body != null) op.put("requestBody", requestBody(body));
+
         Map<String, Object> responses = new LinkedHashMap<>();
         responses.put("200", description("OK"));                     // the real response comes in a later step
         op.put("responses", responses);
@@ -146,6 +149,21 @@ public class OpenApiWriter {
         }
     }
 
+    private static EndpointParam bodyOf(Endpoint e) {
+        for (EndpointParam p : e.params) {
+            if (p.location.equals("body")) return p;
+        }
+        return null;
+    }
+
+    /** "requestBody": the JSON body, described by a schema. */
+    private Map<String, Object> requestBody(EndpointParam p) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("required", p.required);
+        body.put("content", jsonContent(schemaOf(p.type, p)));
+        return body;
+    }
+
     // ------------------------------------------------------------------ schemas (Java type -> OpenAPI type)
 
     /** Java type written in code -> OpenAPI schema. Simple types only for now. */
@@ -176,6 +194,9 @@ public class OpenApiWriter {
             case "Object": case "JsonNode":
                 return new LinkedHashMap<String, Object>();          // any value
             default:
+                if (p != null && !p.fields.isEmpty()) {              // a class with fields: refer to its schema
+                    return ref(Analyzer.simpleName(Analyzer.elementType(type)));
+                }
                 return schema("object", null);
         }
     }
@@ -206,5 +227,21 @@ public class OpenApiWriter {
         s.put("type", type);
         if (format != null) s.put("format", format);
         return s;
+    }
+
+    /** A reference to a named schema: {"$ref": "#/components/schemas/LoginRequest"} */
+    private static Map<String, Object> ref(String name) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("$ref", "#/components/schemas/" + name);
+        return m;
+    }
+
+    /** {"application/json": {"schema": ...}} */
+    private static Map<String, Object> jsonContent(Map<String, Object> schema) {
+        Map<String, Object> media = new LinkedHashMap<>();
+        media.put("schema", schema);
+        Map<String, Object> content = new LinkedHashMap<>();
+        content.put("application/json", media);
+        return content;
     }
 }
