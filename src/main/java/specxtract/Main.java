@@ -23,6 +23,7 @@ import specxtract.model.Param;
  *   java -cp out specxtract.Main samples                       Lexer: print every token
  *   java -cp out specxtract.Main --parse samples               Lexer + Parser: print every class found
  *   java -cp out specxtract.Main --analyze samples             Lexer + Parser + Analyzer: print every endpoint
+ *   java -cp out specxtract.Main --openapi samples             the whole pipeline: print the OpenAPI JSON
  *   java -cp out specxtract.Main --parse samples/AuthController.java   (a single file works too)
  */
 public class Main {
@@ -30,17 +31,21 @@ public class Main {
     public static void main(String[] args) throws IOException {
         boolean parse = args.length == 2 && args[0].equals("--parse");
         boolean analyze = args.length == 2 && args[0].equals("--analyze");
-        if (args.length != 1 && !parse && !analyze) {
+        boolean openapi = args.length == 2 && args[0].equals("--openapi");
+        if (args.length != 1 && !parse && !analyze && !openapi) {
             System.out.println("Usage: java -cp out specxtract.Main <file-or-folder>");
             System.out.println("       java -cp out specxtract.Main --parse <file-or-folder>");
             System.out.println("       java -cp out specxtract.Main --analyze <file-or-folder>");
+            System.out.println("       java -cp out specxtract.Main --openapi <file-or-folder>");
             return;
         }
 
-        Path path = Paths.get(args[(parse || analyze) ? 1 : 0]);
+        Path path = Paths.get(args[(parse || analyze || openapi) ? 1 : 0]);
         List<Path> files = Files.isDirectory(path) ? findJavaFiles(path) : List.of(path);
 
-        if (analyze) {
+        if (openapi) {
+            writeOpenApi(files);
+        } else if (analyze) {
             printEndpoints(files);
         } else if (parse) {
             printClasses(files);
@@ -150,6 +155,36 @@ public class Main {
             System.out.println(indent + f.name + " : " + f.type + (f.required ? " (required)" : "") + enums);
             printFields(f, indent + "  ");
         }
+    }
+
+    // ------------------------------------------------------------ OpenAPI output
+
+    private static void writeOpenApi(List<Path> files) throws IOException {
+        List<String> warnings = new ArrayList<>();
+        List<JavaClass> all = parseAll(files, warnings);                  // stage 1 + 2
+
+        Analyzer analyzer = new Analyzer(all);                            // stage 3
+        List<Endpoint> endpoints = analyzer.analyze();
+        warnings.addAll(analyzer.getWarnings());
+
+        OpenApiWriter writer = new OpenApiWriter();                       // stage 4
+        String json = writer.write(endpoints);
+        warnings.addAll(writer.getWarnings());
+
+        System.out.println(json);
+        for (String w : warnings) System.err.println("WARNING " + w);     // stderr: keeps the JSON clean
+    }
+
+    /** Runs the Lexer and the Parser on every file and collects the classes of all of them. */
+    private static List<JavaClass> parseAll(List<Path> files, List<String> warnings) throws IOException {
+        List<JavaClass> all = new ArrayList<>();
+        for (Path file : files) {
+            List<Token> tokens = new Lexer(read(file)).tokenize();
+            Parser parser = new Parser(tokens, file.toString());
+            all.addAll(parser.parse());
+            warnings.addAll(parser.getWarnings());
+        }
+        return all;
     }
 
     // ------------------------------------------------------------ helpers
