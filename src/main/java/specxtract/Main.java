@@ -24,6 +24,7 @@ import specxtract.model.Param;
  *   java -cp out specxtract.Main --parse samples               Lexer + Parser: print every class found
  *   java -cp out specxtract.Main --analyze samples             Lexer + Parser + Analyzer: print every endpoint
  *   java -cp out specxtract.Main --openapi samples             the whole pipeline: print the OpenAPI JSON
+ *   java -cp out specxtract.Main --openapi samples --output openapi.json   ... or write it to a file
  *   java -cp out specxtract.Main --parse samples/AuthController.java   (a single file works too)
  */
 public class Main {
@@ -31,12 +32,14 @@ public class Main {
     public static void main(String[] args) throws IOException {
         boolean parse = args.length == 2 && args[0].equals("--parse");
         boolean analyze = args.length == 2 && args[0].equals("--analyze");
-        boolean openapi = args.length == 2 && args[0].equals("--openapi");
+        boolean openapi = args.length >= 2 && args[0].equals("--openapi")
+                && (args.length == 2 || (args.length == 4 && args[2].equals("--output")));
+        String outputFile = (openapi && args.length == 4) ? args[3] : null;
         if (args.length != 1 && !parse && !analyze && !openapi) {
             System.out.println("Usage: java -cp out specxtract.Main <file-or-folder>");
             System.out.println("       java -cp out specxtract.Main --parse <file-or-folder>");
             System.out.println("       java -cp out specxtract.Main --analyze <file-or-folder>");
-            System.out.println("       java -cp out specxtract.Main --openapi <file-or-folder>");
+            System.out.println("       java -cp out specxtract.Main --openapi <file-or-folder> [--output <file>]");
             return;
         }
 
@@ -44,7 +47,7 @@ public class Main {
         List<Path> files = Files.isDirectory(path) ? findJavaFiles(path) : List.of(path);
 
         if (openapi) {
-            writeOpenApi(files);
+            writeOpenApi(files, outputFile);
         } else if (analyze) {
             printEndpoints(files);
         } else if (parse) {
@@ -159,7 +162,7 @@ public class Main {
 
     // ------------------------------------------------------------ OpenAPI output
 
-    private static void writeOpenApi(List<Path> files) throws IOException {
+    private static void writeOpenApi(List<Path> files, String outputFile) throws IOException {
         List<String> warnings = new ArrayList<>();
         List<JavaClass> all = parseAll(files, warnings);                  // stage 1 + 2
 
@@ -171,7 +174,13 @@ public class Main {
         String json = writer.write(endpoints);
         warnings.addAll(writer.getWarnings());
 
-        System.out.println(json);
+        if (outputFile == null) {
+            System.out.println(json);
+        } else {
+            Files.write(Paths.get(outputFile), json.getBytes(StandardCharsets.UTF_8));
+            System.out.println("Wrote " + outputFile + ": " + endpoints.size() + " endpoints, "
+                    + warnings.size() + " warnings");
+        }
         for (String w : warnings) System.err.println("WARNING " + w);     // stderr: keeps the JSON clean
     }
 
