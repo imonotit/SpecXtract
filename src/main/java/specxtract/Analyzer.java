@@ -229,7 +229,7 @@ public class Analyzer {
     }
 
     /** "a.b.User" -> "User",  "List<User>" -> "List",  "User[]" -> "User" */
-    private static String simpleName(String type) {
+    static String simpleName(String type) {
         String t = type.trim();
         int lt = t.indexOf('<');
         if (lt >= 0) t = t.substring(0, lt);
@@ -240,7 +240,7 @@ public class Analyzer {
     }
 
     /** List<User> and User[] -> User.  Any other type is returned unchanged. */
-    private static String elementType(String type) {
+    static String elementType(String type) {
         String t = type.trim();
         if (t.endsWith("[]")) return elementType(t.substring(0, t.length() - 2));
         int lt = t.indexOf('<');

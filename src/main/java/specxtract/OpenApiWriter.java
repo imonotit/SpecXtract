@@ -5,8 +5,11 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import specxtract.model.Endpoint;
+import specxtract.model.EndpointParam;
 
 /**
  * STAGE 4 of SpecXtract: the Writer.
@@ -21,6 +24,8 @@ public class OpenApiWriter {
 
     /** What "any HTTP method" (a plain @RequestMapping) becomes in OpenAPI. */
     private static final List<String> ALL_METHODS = List.of("get", "post", "put", "delete", "patch");
+
+    private static final Pattern PATH_VARIABLE = Pattern.compile("\\{([^}]+)\\}");
 
     private final List<String> warnings = new ArrayList<>();          // things that could not be written correctly
     private final Map<String, Integer> operationIds = new HashMap<>();    // handler name -> how often used
@@ -57,7 +62,7 @@ public class OpenApiWriter {
                             + " (" + e.controller + "." + e.handler + "), ignored");
                     continue;
                 }
-                item.put(method, operation(e));
+                item.put(method, operation(e, path));
             }
         }
         return new LinkedHashMap<String, Object>(byPath);
@@ -74,10 +79,14 @@ public class OpenApiWriter {
     }
 
     /** One operation = one HTTP method on one path. */
-    private Map<String, Object> operation(Endpoint e) {
+    private Map<String, Object> operation(Endpoint e, String path) {
         Map<String, Object> op = new LinkedHashMap<>();
         op.put("tags", List.of(e.controller));                       // groups the endpoints by controller
         op.put("operationId", operationId(e.handler));
+
+        List<Object> parameters = parameters(e);
+        addMissingPathVariables(e, path, parameters);
+        if (!parameters.isEmpty()) op.put("parameters", parameters);
 
         Map<String, Object> responses = new LinkedHashMap<>();
         responses.put("200", description("OK"));                     // the real response comes in a later step
@@ -89,6 +98,86 @@ public class OpenApiWriter {
     private String operationId(String handler) {
         int n = operationIds.merge(handler, 1, Integer::sum);
         return n == 1 ? handler : handler + "_" + n;
+    }
+
+    // ------------------------------------------------------------------ parameters and request body
+
+    /** The path, query and header parameters (the request body is not a parameter in OpenAPI). */
+    private List<Object> parameters(Endpoint e) {
+        List<Object> list = new ArrayList<>();
+        for (EndpointParam p : e.params) {
+            if (!p.location.equals("body")) list.add(parameter(p));
+        }
+        return list;
+    }
+
+    private Map<String, Object> parameter(EndpointParam p) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", p.name);
+        m.put("in", p.location);
+        m.put("required", p.location.equals("path") || p.required);    // a path parameter is always required
+        m.put("schema", schemaOf(p.type, p));
+        return m;
+    }
+
+    /**
+     * Every {name} in the path needs a path parameter in OpenAPI. If the handler does not declare one
+     * (Spring may read it somewhere else, for example in a @ModelAttribute method), it is added as a
+     * string, with a warning.
+     */
+    private void addMissingPathVariables(Endpoint e, String path, List<Object> parameters) {
+        Matcher m = PATH_VARIABLE.matcher(path);
+        while (m.find()) {
+            String name = m.group(1);
+            boolean declared = false;
+            for (EndpointParam p : e.params) {
+                if (p.location.equals("path") && p.name.equals(name)) declared = true;
+            }
+            if (declared) continue;
+
+            Map<String, Object> param = new LinkedHashMap<>();
+            param.put("name", name);
+            param.put("in", "path");
+            param.put("required", true);
+            param.put("schema", schema("string", null));
+            parameters.add(param);
+            warn(e.httpMethod + " " + path + " (" + e.controller + "." + e.handler + "): {" + name
+                    + "} has no matching @PathVariable parameter, it was added as a string");
+        }
+    }
+
+    // ------------------------------------------------------------------ schemas (Java type -> OpenAPI type)
+
+    /** Java type written in code -> OpenAPI schema. Simple types only for now. */
+    private Map<String, Object> schemaOf(String type, EndpointParam p) {
+        switch (Analyzer.simpleName(type)) {
+            case "String": case "char": case "Character":
+                return schema("string", null);
+            case "int": case "Integer": case "short": case "Short": case "byte": case "Byte":
+                return schema("integer", "int32");
+            case "long": case "Long":
+                return schema("integer", "int64");
+            case "BigInteger":
+                return schema("integer", null);
+            case "double": case "Double":
+                return schema("number", "double");
+            case "float": case "Float":
+                return schema("number", "float");
+            case "BigDecimal":
+                return schema("number", null);
+            case "boolean": case "Boolean":
+                return schema("boolean", null);
+            case "LocalDate":
+                return schema("string", "date");
+            case "Date": case "LocalDateTime": case "Instant": case "OffsetDateTime": case "ZonedDateTime":
+                return schema("string", "date-time");
+            case "UUID":
+                return schema("string", "uuid");
+            case "Object": case "JsonNode":
+                return new LinkedHashMap<String, Object>();          // any value
+            default:
+                return schema("object", null);
+        }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -110,5 +199,12 @@ public class OpenApiWriter {
     /** Remembers a warning (the same warning is stored only once). */
     private void warn(String message) {
         if (!warnings.contains(message)) warnings.add(message);
+    }
+
+    private static Map<String, Object> schema(String type, String format) {
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("type", type);
+        if (format != null) s.put("format", format);
+        return s;
     }
 }
