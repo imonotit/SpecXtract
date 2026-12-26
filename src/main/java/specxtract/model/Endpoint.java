@@ -11,6 +11,7 @@ public class Endpoint {
     public final String handler;       // name of the Java method that handles the request
     public final List<EndpointParam> params = new ArrayList<>();
     public String responseType;        // type of the response body, null when there is none
+    public EndpointParam response;     // the response body with its fields, null when there is none
     public int responseStatus = 200;   // HTTP status of a successful response
 
     public Endpoint(String httpMethod, String path, String controller, String handler) {

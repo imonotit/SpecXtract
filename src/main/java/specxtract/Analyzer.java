@@ -304,6 +304,10 @@ public class Analyzer {
     private void addResponse(Endpoint e, Method m) {
         e.responseType = unwrapResponse(m.returnType);
         e.responseStatus = statusOf(e, m);
+        if (e.responseType != null) {                               // User -> its fields, like a request body
+            e.response = new EndpointParam("response", "response", e.responseType, false);
+            expandFields(e.response, e.responseType, new HashSet<>());
+        }
     }
 
     /** ResponseEntity<User> -> User.  void -> null (no body).  Any other type is returned unchanged. */
