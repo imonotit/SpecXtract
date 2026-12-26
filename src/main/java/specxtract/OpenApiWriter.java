@@ -323,6 +323,12 @@ public class OpenApiWriter {
             properties.put(f.name, schemaOf(f.type, f));
         }
         s.put("properties", properties);
+
+        List<String> required = new ArrayList<>();
+        for (EndpointParam f : p.fields) {
+            if (f.required) required.add(f.name);                    // @NotNull, @NotEmpty, int ...
+        }
+        if (!required.isEmpty()) s.put("required", required);
         return s;
     }
 
