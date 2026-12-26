@@ -1,6 +1,7 @@
 package specxtract;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,23 +19,76 @@ import specxtract.model.Endpoint;
  */
 public class OpenApiWriter {
 
+    /** What "any HTTP method" (a plain @RequestMapping) becomes in OpenAPI. */
+    private static final List<String> ALL_METHODS = List.of("get", "post", "put", "delete", "patch");
+
     private final List<String> warnings = new ArrayList<>();          // things that could not be written correctly
+    private final Map<String, Integer> operationIds = new HashMap<>();    // handler name -> how often used
 
     // ------------------------------------------------------------------ main method
 
     /** Main method: turns the endpoints into the text of an OpenAPI JSON document. */
     public String write(List<Endpoint> endpoints) {
         warnings.clear();
+        operationIds.clear();
 
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("openapi", "3.0.3");
         root.put("info", info());
-        root.put("paths", new LinkedHashMap<String, Object>());     // filled in the next steps
+        root.put("paths", paths(endpoints));
         return JsonWriter.toJson(root);
     }
 
     public List<String> getWarnings() {
         return warnings;
+    }
+
+    // ------------------------------------------------------------------ paths and operations
+
+    /** The "paths" section: for every path, one entry per HTTP method. */
+    private Map<String, Object> paths(List<Endpoint> endpoints) {
+        Map<String, Map<String, Object>> byPath = new LinkedHashMap<>();
+        for (Endpoint e : endpoints) {
+            String path = toOpenApiPath(e.path);
+            Map<String, Object> item = byPath.computeIfAbsent(path, k -> new LinkedHashMap<>());
+            for (String method : httpMethods(e)) {
+                if (item.containsKey(method)) {
+                    warn("duplicate endpoint " + method.toUpperCase() + " " + path
+                            + " (" + e.controller + "." + e.handler + "), ignored");
+                    continue;
+                }
+                item.put(method, operation(e));
+            }
+        }
+        return new LinkedHashMap<String, Object>(byPath);
+    }
+
+    /** Spring allows {id:[0-9]+}. OpenAPI only knows {id}. */
+    private static String toOpenApiPath(String path) {
+        return path.replaceAll("\\{([^}:/]+):[^}]*\\}", "{$1}");
+    }
+
+    /** ANY (no method given in the code) becomes all the usual methods. */
+    private static List<String> httpMethods(Endpoint e) {
+        return e.httpMethod.equals("ANY") ? ALL_METHODS : List.of(e.httpMethod.toLowerCase());
+    }
+
+    /** One operation = one HTTP method on one path. */
+    private Map<String, Object> operation(Endpoint e) {
+        Map<String, Object> op = new LinkedHashMap<>();
+        op.put("tags", List.of(e.controller));                       // groups the endpoints by controller
+        op.put("operationId", operationId(e.handler));
+
+        Map<String, Object> responses = new LinkedHashMap<>();
+        responses.put("200", description("OK"));                     // the real response comes in a later step
+        op.put("responses", responses);
+        return op;
+    }
+
+    /** operationId must be unique: login, login_2, login_3 ... */
+    private String operationId(String handler) {
+        int n = operationIds.merge(handler, 1, Integer::sum);
+        return n == 1 ? handler : handler + "_" + n;
     }
 
     // ------------------------------------------------------------------ helpers
@@ -45,5 +99,16 @@ public class OpenApiWriter {
         info.put("description", "Extracted from the source code by static analysis. The application was never run.");
         info.put("version", "1.0.0");
         return info;
+    }
+
+    private static Map<String, Object> description(String text) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("description", text);
+        return m;
+    }
+
+    /** Remembers a warning (the same warning is stored only once). */
+    private void warn(String message) {
+        if (!warnings.contains(message)) warnings.add(message);
     }
 }
