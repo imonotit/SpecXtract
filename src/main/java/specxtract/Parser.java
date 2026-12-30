@@ -214,7 +214,9 @@ public class Parser {
 
             if (is(Type.EQ)) {
                 consume();
+                int start = pos;
                 skipInitializer();                  // stops at ';' or before the next name in  a = 1, b = 2;
+                f.initializer = constantParts(start, pos);   // useful for constants such as BASE = "/api"
             }
             if (match(Type.COMMA)) {                // private String a, b;
                 name = expectIdent();
@@ -389,6 +391,37 @@ public class Parser {
             consume();
             do { parseType(); } while (match(Type.COMMA));
         }
+    }
+
+    /**
+     * Reads the tokens of an initializer as   "text" + NAME + Other.NAME   and returns the parts.
+     * Returns null if there is anything else in it (a method call, a number ...).
+     */
+    private List<String> constantParts(int from, int to) {
+        List<String> parts = new ArrayList<>();
+        boolean expectOperand = true;
+        for (int i = from; i < to; i++) {
+            Token t = tokens.get(i);
+            if (expectOperand) {
+                if (t.type == Type.STRING) {
+                    parts.add("\"" + t.text);
+                } else if (t.type == Type.IDENT) {
+                    StringBuilder name = new StringBuilder(t.text);
+                    while (i + 2 < to && tokens.get(i + 1).type == Type.DOT && tokens.get(i + 2).type == Type.IDENT) {
+                        name.append('.').append(tokens.get(i + 2).text);
+                        i += 2;
+                    }
+                    parts.add(name.toString());
+                } else {
+                    return null;
+                }
+                expectOperand = false;
+            } else {
+                if (t.type != Type.SYMBOL || !t.text.equals("+")) return null;
+                expectOperand = true;
+            }
+        }
+        return (parts.isEmpty() || expectOperand) ? null : parts;
     }
 
     /**

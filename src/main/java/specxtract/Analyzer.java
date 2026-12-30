@@ -120,9 +120,11 @@ public class Analyzer {
             List<String> subPaths = a.values();                     // "/a", "/b"
             if (subPaths.isEmpty()) subPaths = List.of("");         // for example a plain @GetMapping
             String where = controller.name + "." + m.name;
-            for (String base : bases) {
+            for (String rawBase : bases) {
+                String base = resolve(controller, rawBase);          // a constant becomes its value
                 checkPath(where, base);
-                for (String sub : subPaths) {
+                for (String rawSub : subPaths) {
+                    String sub = resolve(controller, rawSub);
                     checkPath(where, sub);
                     for (String http : httpMethods) {
                         list.add(new Endpoint(http, joinPath(base, sub), controller.name, m.name));
@@ -170,11 +172,118 @@ public class Analyzer {
 
     /** A path that is not plain text (a constant like API.LOGIN, or "A" + "/b") is kept as written, with a warning. */
     private void checkPath(String where, String path) {
-        boolean constantName = path.matches("[A-Za-z_$][A-Za-z0-9_$.]*")
-                && (path.contains(".") || path.equals(path.toUpperCase()));
-        if (constantName || path.contains("\"") || path.contains("+")) {
+        if (looksLikeExpression(path)) {
             warn(where, "path '" + path + "' looks like a constant or an expression, it is kept as written");
         }
+    }
+
+    /** True for a path that is not plain text: a constant (API.LOGIN, LOGIN_PATH) or an expression ("A" + B). */
+    private static boolean looksLikeExpression(String path) {
+        boolean constantName = path.matches("[A-Za-z_$][A-Za-z0-9_$.]*")
+                && (path.contains(".") || path.equals(path.toUpperCase()));
+        return constantName || path.contains("\"") || path.contains("+");
+    }
+
+    /** Replaces constants in a path by their value:  CalendarController.BASE_URL + "/x"  ->  /api/calendars/x */
+    private String resolve(JavaClass where, String path) {
+        if (!looksLikeExpression(path)) return path;
+        String value = evaluate(where, splitOperands(path), new HashSet<>());
+        return value == null ? path : value;
+    }
+
+    /** BASE + "/x"  ->  [BASE, "/x]   (a string literal gets a leading quote, like in Field.initializer) */
+    private static List<String> splitOperands(String expression) {
+        List<String> parts = new ArrayList<>();
+        int i = 0;
+        while (i < expression.length()) {
+            char c = expression.charAt(i);
+            if (c == '"') {
+                int end = expression.indexOf('"', i + 1);
+                if (end < 0) end = expression.length();
+                parts.add("\"" + expression.substring(i + 1, end));
+                i = end + 1;
+            } else if (c == '+') {
+                i++;
+            } else {
+                int end = i;
+                while (end < expression.length() && expression.charAt(end) != '+' && expression.charAt(end) != '"') end++;
+                String name = expression.substring(i, end).trim();
+                if (!name.isEmpty()) parts.add(name);
+                i = end;
+            }
+        }
+        return parts;
+    }
+
+    /** Joins the parts of an expression. Returns null if one of the names cannot be resolved. */
+    private String evaluate(JavaClass where, List<String> parts, Set<String> visiting) {
+        StringBuilder sb = new StringBuilder();
+        for (String part : parts) {
+            if (part.startsWith("\"")) {
+                sb.append(part.substring(1));
+            } else {
+                String value = constant(where, part, visiting);
+                if (value == null) return null;
+                sb.append(value);
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The value of a constant. 'ref' is BASE (same class, a parent class, or a static import)
+     * or Constants.BASE (another class). A constant can be built from other constants.
+     */
+    private String constant(JavaClass where, String ref, Set<String> visiting) {
+        String fieldName = ref;
+        String className = null;
+        int dot = ref.lastIndexOf('.');
+        if (dot >= 0) {                                             // Constants.BASE  or  a.b.Constants.BASE
+            fieldName = ref.substring(dot + 1);
+            String before = ref.substring(0, dot);
+            className = before.substring(before.lastIndexOf('.') + 1);
+        }
+
+        JavaClass owner = null;
+        Field field = null;
+        if (className != null) {
+            owner = byName.get(className);
+            if (owner != null) field = findField(owner, fieldName);
+        } else {
+            Set<JavaClass> seen = new HashSet<>();
+            for (JavaClass c = where; c != null && seen.add(c) && field == null; c = parentOf(c)) {
+                owner = c;                                          // this class, then its parent classes
+                field = findField(c, fieldName);
+            }
+            if (field == null) {                                    // maybe a static import: look in every class
+                owner = null;
+                for (JavaClass c : classes) {
+                    Field f = findField(c, fieldName);
+                    if (f == null || f.initializer == null) continue;
+                    if (owner != null) return null;                 // two classes have such a constant: unclear
+                    owner = c;
+                    field = f;
+                }
+            }
+        }
+        if (field == null || field.initializer == null) return null;
+
+        String key = owner.name + "." + fieldName;
+        if (!visiting.add(key)) return null;                        // a constant that uses itself
+        String value = evaluate(owner, field.initializer, visiting);
+        visiting.remove(key);
+        return value;
+    }
+
+    private static Field findField(JavaClass cls, String name) {
+        for (Field f : cls.fields) {
+            if (f.name.equals(name)) return f;
+        }
+        return null;
+    }
+
+    private JavaClass parentOf(JavaClass cls) {
+        return cls.superClass == null ? null : lookup(cls.superClass);
     }
 
     // ------------------------------------------------------------------ parameters
