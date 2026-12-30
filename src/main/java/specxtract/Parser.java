@@ -214,7 +214,7 @@ public class Parser {
 
             if (is(Type.EQ)) {
                 consume();
-                skipInitializer();                  // stops at ';' (commas inside an initializer are ignored)
+                skipInitializer();                  // stops at ';' or before the next name in  a = 1, b = 2;
             }
             if (match(Type.COMMA)) {                // private String a, b;
                 name = expectIdent();
@@ -391,12 +391,17 @@ public class Parser {
         }
     }
 
-    /** Skips the value after '=' in a field, up to (not including) the ';'. */
+    /**
+     * Skips the value after '=' in a field, up to (not including) the ';'.
+     * It also stops before the next name of   int a = 1, b = 2;   A comma is only that kind of separator
+     * when "name =" follows. Other commas belong to generics, like new HashMap<String, String>().
+     */
     private void skipInitializer() {
         int depth = 0;
         while (!atEnd()) {
             Type t = cur().type;
             if (depth == 0 && (t == Type.SEMI || t == Type.RBRACE)) break;
+            if (depth == 0 && t == Type.COMMA && peek(1).type == Type.IDENT && peek(2).type == Type.EQ) break;
             if (t == Type.LPAREN || t == Type.LBRACE || t == Type.LBRACKET) depth++;
             if (t == Type.RPAREN || t == Type.RBRACE || t == Type.RBRACKET) depth--;
             consume();
