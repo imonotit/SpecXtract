@@ -36,7 +36,10 @@ public class Analyzer {
 
     /** The annotations that say where a parameter comes from. */
     private static final Map<String, String> PARAM_LOCATIONS = Map.of(
-            "PathVariable", "path", "RequestParam", "query", "RequestHeader", "header");
+            "PathVariable", "path", "RequestParam", "query", "RequestHeader", "header", "CookieValue", "cookie");
+
+    /** Parameters with these annotations are filled in by the server, the client does not send them. */
+    private static final Set<String> INJECTED = Set.of("AuthenticationPrincipal", "RequestAttribute", "SessionAttribute");
 
     /** Types that only wrap another type: List<User> has the fields of User. */
     private static final Set<String> COLLECTIONS = Set.of("List", "Set", "Collection", "Iterable", "Optional");
@@ -366,6 +369,7 @@ public class Analyzer {
     /** Reads the parameters of the handler method: from the URL, from headers, or the request body. */
     private void addParams(Endpoint e, Method m) {
         for (Param p : m.params) {
+            if (isInjected(p)) continue;                            // not part of the API
             Annotation body = p.find("RequestBody");
             if (body != null) {                                     // the whole request body
                 EndpointParam bodyParam = new EndpointParam(p.name, "body", p.type, isRequired(body));
@@ -403,6 +407,13 @@ public class Analyzer {
     private boolean isRequired(Annotation a) {
         if ("false".equals(a.getFirst("required"))) return false;
         return a.getFirst("defaultValue") == null;
+    }
+
+    private static boolean isInjected(Param p) {
+        for (Annotation a : p.annotations) {
+            if (INJECTED.contains(a.name)) return true;
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ classes and types
