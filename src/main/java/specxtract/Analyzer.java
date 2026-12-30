@@ -81,16 +81,36 @@ public class Analyzer {
     /** Main method: finds every endpoint of the project. */
     public List<Endpoint> analyze() {
         List<Endpoint> result = new ArrayList<>();
-        for (JavaClass controller : findControllers()) {
+        List<JavaClass> controllers = findControllers();
+        if (controllers.isEmpty()) {
+            warn("project", hasJaxRs()
+                    ? "this looks like a JAX-RS (Jersey) project, only Spring is supported"
+                    : "no @RestController or @Controller class was found");
+        }
+
+        for (JavaClass controller : controllers) {
+            int before = result.size();
             for (Handler h : handlersOf(controller)) {
                 List<String> bases = basePaths(controller, h.owner);   // the prefixes, for example "/api"
                 result.addAll(readEndpoints(controller, h.owner, bases, h.method));
+            }
+            if (result.size() == before) {
+                warn(controller.name, "no endpoints found. If it implements a generated interface "
+                        + "(for example from an OpenAPI generator), that source is not part of the project");
             }
         }
         return result;
     }
 
     // ------------------------------------------------------------------ controllers
+
+    /** True if a class uses the JAX-RS annotation @Path (Jersey), which this tool does not read. */
+    private boolean hasJaxRs() {
+        for (JavaClass c : classes) {
+            if (c.has("Path")) return true;
+        }
+        return false;
+    }
 
     /** A controller is a class marked with @RestController or @Controller. */
     private List<JavaClass> findControllers() {
