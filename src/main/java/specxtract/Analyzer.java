@@ -383,8 +383,8 @@ public class Analyzer {
             visiting.remove(parent.name);
         }
         for (Field f : cls.fields) {
-            if (isConstant(f.name)) continue;
-            EndpointParam field = new EndpointParam(f.name, "field", f.type, isRequiredField(f));
+            if (isConstant(f.name) || f.has("JsonIgnore")) continue;
+            EndpointParam field = new EndpointParam(jsonName(f), "field", f.type, isRequiredField(f));
             expandFields(field, f.type, visiting);
             target.fields.add(field);
         }
@@ -393,6 +393,13 @@ public class Analyzer {
     /** A field is required if it has @NotNull, @NotEmpty or @NotBlank, or if its type is a primitive (int cannot be null). */
     private static boolean isRequiredField(Field f) {
         return f.has("NotNull") || f.has("NotEmpty") || f.has("NotBlank") || PRIMITIVES.contains(f.type);
+    }
+
+    /** @JsonProperty("account_username") changes the name that is used in the JSON. */
+    private static String jsonName(Field f) {
+        Annotation a = f.find("JsonProperty");
+        String name = a == null ? null : a.value();
+        return (name == null || name.isEmpty()) ? f.name : name;
     }
 
     /** serialVersionUID and CONSTANT_NAMES are static fields: they are not data of the object. */
