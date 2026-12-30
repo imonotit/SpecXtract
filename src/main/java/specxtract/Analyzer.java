@@ -82,9 +82,9 @@ public class Analyzer {
     public List<Endpoint> analyze() {
         List<Endpoint> result = new ArrayList<>();
         for (JavaClass controller : findControllers()) {
-            List<String> bases = basePaths(controller);  // the prefixes, for example "/api"
-            for (Method m : controller.methods) {
-                result.addAll(readEndpoints(controller, bases, m));
+            for (Handler h : handlersOf(controller)) {
+                List<String> bases = basePaths(controller, h.owner);   // the prefixes, for example "/api"
+                result.addAll(readEndpoints(controller, h.owner, bases, h.method));
             }
         }
         return result;
@@ -103,15 +103,70 @@ public class Analyzer {
 
     // ------------------------------------------------------------------ endpoints: HTTP method and path
 
+    /** A handler method and the class that declares it (the controller, a parent class or an interface). */
+    private static class Handler {
+        final JavaClass owner;
+        final Method method;
+
+        Handler(JavaClass owner, Method method) {
+            this.owner = owner;
+            this.method = method;
+        }
+    }
+
+    /**
+     * The handler methods of a controller: its own methods, plus the methods with mapping annotations
+     * that it inherits from a parent class or an interface of the project.
+     */
+    private List<Handler> handlersOf(JavaClass controller) {
+        List<Handler> list = new ArrayList<>();
+        for (Method m : controller.methods) list.add(new Handler(controller, m));
+
+        Set<JavaClass> seen = new HashSet<>();
+        seen.add(controller);
+        collectInherited(controller, list, seen);
+        return list;
+    }
+
+    private void collectInherited(JavaClass cls, List<Handler> list, Set<JavaClass> seen) {
+        List<String> parents = new ArrayList<>(cls.interfaces);
+        if (cls.superClass != null) parents.add(0, cls.superClass);
+        for (String parentName : parents) {
+            JavaClass parent = lookup(parentName);
+            if (parent == null || !seen.add(parent)) continue;      // not in the project, or already visited
+            for (Method m : parent.methods) {
+                if (isMappingMethod(m) && !isOverriddenWithMapping(list, m)) list.add(new Handler(parent, m));
+            }
+            collectInherited(parent, list, seen);
+        }
+    }
+
+    private boolean isMappingMethod(Method m) {
+        for (Annotation a : m.annotations) {
+            if (!httpMethodsOf(a).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    /** A method of the controller with the same name and parameter count that has its own mapping wins. */
+    private boolean isOverriddenWithMapping(List<Handler> list, Method m) {
+        for (Handler h : list) {
+            if (h.method.name.equals(m.name) && h.method.params.size() == m.params.size()
+                    && isMappingMethod(h.method)) return true;
+        }
+        return false;
+    }
+
     /** Prefixes from @RequestMapping("/api") or @RequestMapping({"/a", "/b"}) on the class; [""] if none. */
-    private List<String> basePaths(JavaClass controller) {
+    private List<String> basePaths(JavaClass controller, JavaClass owner) {
         Annotation a = controller.find("RequestMapping");
+        if (a == null) a = owner.find("RequestMapping");            // a mapping on the interface or parent class
         if (a == null || a.values().isEmpty()) return List.of("");
         return a.values();
     }
 
     /** The endpoints declared by one handler method: one for every prefix, path and HTTP method. */
-    private List<Endpoint> readEndpoints(JavaClass controller, List<String> bases, Method m) {
+    private List<Endpoint> readEndpoints(JavaClass controller, JavaClass owner, List<String> bases, Method m) {
         List<Endpoint> list = new ArrayList<>();
         for (Annotation a : m.annotations) {
             List<String> httpMethods = httpMethodsOf(a);
@@ -124,7 +179,7 @@ public class Analyzer {
                 String base = resolve(controller, rawBase);          // a constant becomes its value
                 checkPath(where, base);
                 for (String rawSub : subPaths) {
-                    String sub = resolve(controller, rawSub);
+                    String sub = resolve(owner, rawSub);
                     checkPath(where, sub);
                     for (String http : httpMethods) {
                         list.add(new Endpoint(http, joinPath(base, sub), controller.name, m.name));
