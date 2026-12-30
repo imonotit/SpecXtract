@@ -18,3 +18,23 @@ Compare with the saved output.
 Windows (PowerShell): `Compare-Object (Get-Content actual.json) (Get-Content examples\library-api\expected-openapi.json)`
 Mac / Linux: `diff actual.json examples/library-api/expected-openapi.json`
 No output means the two files are the same.
+
+## real-world-cases
+
+One small case for every problem that was found when SpecXtract was tried on real open-source projects.
+Each case is explained in a comment inside the source file.
+
+| Case | What it checks |
+|---|---|
+| `ApiPaths`, `OrderController` | Constants in paths, several constants declared in one statement |
+| `OrderRequest` | `@JsonProperty` renames a field, `@JsonIgnore` removes it |
+| `ReportsApi`, `ReportController` | Mappings written on an interface |
+| `BaseController`, `StatusController` | A handler inherited from a parent class |
+| `ProfileController` | `@AuthenticationPrincipal` is not an input, `@CookieValue` is |
+| `LegacyController` | An implemented interface that is not in the project gives a warning |
+
+The expected output has 5 endpoints and 1 warning (for `LegacyController`).
+
+```
+java -cp out specxtract.Main --openapi examples/real-world-cases --output actual.json
+```
